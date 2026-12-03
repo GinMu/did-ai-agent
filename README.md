@@ -52,7 +52,7 @@ curl -s localhost:8099/healthz | jq     # planner 应显示 LangChainPlanner
 
 | 顺序 | 文件 | 看什么 |
 | --- | --- | --- |
-| 1 | `src/did_ai_agent/tools/registry.py` | 10 个工具的白名单。**服务端一个都不执行**,只描述"钱包能做什么" |
+| 1 | `src/did_ai_agent/tools/registry.py` | 11 个工具的白名单。除 `query_knowledge`(本地检索)外,**服务端一个都不执行**,只描述"钱包能做什么" |
 | 2 | `src/did_ai_agent/planner.py` | `Plan` / `Delta` 两个数据类和两种规划器。真实模型的 `iter_plan()` 是"流式 + 工具调用"的核心 |
 | 3 | `src/did_ai_agent/graph.py` | 三个节点 `plan / request_tool / finish`。**看懂 `interrupt()` 就懂了一半** |
 | 4 | `src/did_ai_agent/app.py` | SSE 翻译层:把图的 `updates` 与 `custom` 两种流翻译成 4 种事件 |
@@ -125,7 +125,7 @@ data: {"type":"done"}
 - `GET /healthz` → 版本、planner 类型、工具数
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
-## 工具(白名单,服务端不执行)
+## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 
 | 读 | 写(提案) |
 | --- | --- |
@@ -136,6 +136,7 @@ data: {"type":"done"}
 | `verify_credential` | |
 | `list_nfts` | |
 | `get_dapp_grants` | |
+| `query_knowledge`(本地语料,服务端跑) | |
 
 ## 文档格式约定(避免 VSCode 告警)
 
@@ -176,7 +177,9 @@ uv run ruff format --check .
 ## 路线
 
 - [x] P0:图骨架 + 白名单 + 审计 + 假模型
-- [ ] P1:真实模型接入(含流式输出)
+- [x] P1:真实模型接入(含流式输出)
 - [ ] P2:提案卡片协议与钱包侧确认 UI 对齐
 - [ ] P3:dApp 页面风险摘要(页面内容按数据处理)
 - [ ] P4:后台事件 → 一句话解释
+
+接下来做什么、按什么顺序做,见 [`docs/roadmap.md`](docs/roadmap.md)。
