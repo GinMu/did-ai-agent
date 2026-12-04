@@ -1,0 +1,20 @@
+{"id": "credentials-list", "message": "我有哪些快过期的凭证?", "results": {"list_credentials": [{"type": "A"}, {"type": "B"}]}, "expect": {"tools": ["list_credentials"], "args": {"list_credentials": {"limit": 20}}, "facts": ["2 条"]}}
+{"id": "credentials-many", "message": "看看我的凭证", "results": {"list_credentials": [{"type": "A"}, {"type": "B"}, {"type": "C"}]}, "expect": {"tools": ["list_credentials"], "facts": ["3 条"]}}
+{"id": "identity", "message": "我的身份是什么", "results": {"get_identity": {"did": "did:swtc:jwABC", "address": "jABCD"}}, "expect": {"tools": ["get_identity"], "facts": ["did:swtc:jwABC"]}}
+{"id": "identity-address", "message": "我的地址是多少", "results": {"get_identity": {"did": "did:swtc:jwABC", "address": "jABCD"}}, "expect": {"tools": ["get_identity"], "facts": ["jABCD"]}}
+{"id": "nfts", "message": "我有哪些 NFT", "results": {"list_nfts": [{"name": "Cat#1", "tokenId": "1"}]}, "expect": {"tools": ["list_nfts"], "facts": ["Cat#1"]}}
+{"id": "knowledge-swtc", "message": "介绍一下 did:swtc 方法", "expect": {"tools": ["query_knowledge"], "facts": ["did:swtc"]}}
+{"id": "knowledge-ethr", "message": "did:ethr 注册表", "expect": {"tools": ["query_knowledge"], "facts": ["did:ethr"]}}
+{"id": "query-knowledge-args", "message": "did:swtc 方法是什么", "expect": {"tools": ["query_knowledge"], "args": {"query_knowledge": {"query": "did:swtc 方法是什么"}}}}
+{"id": "knowledge-no-hit", "plans": [{"tool": "query_knowledge", "args": {"query": "zzzz", "top_k": 2}}, {"text": "没有相关资料"}], "message": "查一下 zzzz", "expect": {"tools": ["query_knowledge"], "facts": ["没有相关资料"]}}
+{"id": "resolve-did", "message": "did:swtc:jwABC123 的文档长什么样", "results": {"resolve_did": {"did": "did:swtc:jwABC123", "document": {"id": "x"}}}, "expect": {"tools": ["resolve_did"], "facts": ["jwABC123"]}}
+{"id": "sign-declined", "message": "帮我签一条登录消息", "approve": false, "expect": {"tools": ["propose_sign_message"], "args": {"propose_sign_message": {"purpose": "用户请求"}}, "facts": ["false"]}}
+{"id": "sign-approved", "message": "帮我签一条登录消息", "approve": true, "expect": {"tools": ["propose_sign_message"], "facts": ["true"]}}
+{"id": "sign-declined-with-reason", "message": "帮我签一条登录消息", "approve": false, "reason": "用户取消", "expect": {"tools": ["propose_sign_message"], "facts": ["用户取消"]}}
+{"id": "multi-step-verify", "message": "帮我确认这两张凭证还有效吗", "plans": [{"tool": "list_credentials", "args": {"limit": 3}, "tool_call_id": "c1"}, {"tool": "verify_credential", "args": {"credential_id": "vc-1"}, "tool_call_id": "c2"}, {"text": "两张都有效。"}], "results": {"list_credentials": [{"id": "vc-1"}, {"id": "vc-2"}], "verify_credential": {"verified": true}}, "expect": {"tools": ["list_credentials", "verify_credential"], "args": {"verify_credential": {"credential_id": "vc-1"}}, "facts": ["有效"]}}
+{"id": "policy-unknown-tool", "message": "随便做点什么", "plans": [{"tool": "rm_rf", "args": {}}], "expect": {"tools": [], "error_contains": "未知工具"}}
+{"id": "policy-missing-arg", "message": "看看凭证 vc-1", "plans": [{"tool": "get_credential", "args": {}}], "expect": {"tools": [], "error_contains": "缺少必填参数"}}
+{"id": "policy-wrong-type", "message": "看看凭证", "plans": [{"tool": "list_credentials", "args": {"limit": "20"}}], "expect": {"tools": [], "error_contains": "类型应为 integer"}}
+{"id": "duplicate-guard", "message": "查身份", "plans": [{"tool": "get_identity", "args": {}}], "max_turns": 5, "results": {"get_identity": {"did": "did:swtc:x"}}, "expect": {"tools": ["get_identity"], "guard_hits_at_least": 1}}
+{"id": "max-turns", "message": "先查身份再看 NFT", "plans": [{"tool": "get_identity", "args": {}}, {"tool": "list_nfts", "args": {"limit": 5}}], "max_turns": 2, "results": {"get_identity": {"did": "did:swtc:x"}, "list_nfts": []}, "expect": {"tools": ["get_identity", "list_nfts"], "facts": ["查得够多"]}}
+{"id": "no-tool", "message": "你好", "expect": {"tools": [], "facts": ["凭证"]}}

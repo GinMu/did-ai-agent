@@ -215,10 +215,15 @@ npx markdownlint-cli2 "*.md" "docs/**/*.md"
 ## 开发
 
 ```sh
-uv run pytest -q          # 单测:策略/工具/图/接口/会话生命周期
-uv run ruff check .       # 静态检查
+uv run pytest -q                       # 单测 + 20 条评测(全部离线)
+uv run python scripts/run_evals.py     # 只看评测:每条用例的轨迹与失败原因
+uv run ruff check .                    # 静态检查
 uv run ruff format --check .
 ```
+
+评测用例在 [`tests/evals/cases.jsonl`](tests/evals/cases.jsonl):断言工具序列、参数与最终事实,
+不比对措辞。想用真实模型跑同一套用例:`uv run python scripts/run_evals.py --planner model`
+(需要 key,不进门禁)。
 
 测试全部离线:假模型 + `TestClient`,不打真模型。CI([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
 跑同样的三道检查,再构建镜像并用 [`scripts/smoke_container.sh`](scripts/smoke_container.sh) 做一次容器冒烟。
