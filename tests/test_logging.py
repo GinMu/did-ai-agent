@@ -9,16 +9,18 @@ def test_logs_are_written_to_the_file(tmp_path):
     log_file = tmp_path / "agent.log"
     logging_setup.configure(level=logging.INFO, log_file=str(log_file))
 
-    logging_setup.log_tool_request("s1", "list_credentials", {"limit": 5}, "read")
-    logging_setup.log_tool_result("s1", "list_credentials", {"total": 7})
-    logging_setup.log_chat("s1", 12)
+    logging_setup.log_tool_request("s1", "t1", "list_credentials", {"limit": 5}, "read")
+    logging_setup.log_tool_result("s1", "t1", "list_credentials", {"total": 7})
+    logging_setup.log_chat("s1", "t1", 12)
     for handler in logging_setup.logger.handlers:
         handler.flush()
 
     text = log_file.read_text(encoding="utf-8")
-    assert 'tool_request session=s1 tool=list_credentials kind=read args={"limit": 5}' in text
-    assert 'tool_result  session=s1 tool=list_credentials result={"total": 7}' in text
-    assert "chat         session=s1 chars=12" in text
+    assert (
+        'tool_request session=s1 trace=t1 tool=list_credentials kind=read args={"limit": 5}' in text
+    )
+    assert 'tool_result  session=s1 trace=t1 tool=list_credentials result={"total": 7}' in text
+    assert "chat         session=s1 trace=t1 chars=12" in text
 
 
 def test_long_results_are_written_in_full(tmp_path):
@@ -27,7 +29,7 @@ def test_long_results_are_written_in_full(tmp_path):
     logging_setup.configure(level=logging.INFO, log_file=str(log_file))
 
     long_value = "x" * 2000
-    logging_setup.log_tool_result("s1", "list_credentials", {"items": [long_value]})
+    logging_setup.log_tool_result("s1", "t1", "list_credentials", {"items": [long_value]})
     for handler in logging_setup.logger.handlers:
         handler.flush()
 
@@ -41,10 +43,10 @@ def test_resume_content_is_logged_in_full(tmp_path):
     logging_setup.configure(level=logging.INFO, log_file=str(log_file))
 
     decision = {"result": {"total": 7, "items": [{"id": "a#1"}, {"id": "a#2"}]}}
-    logging_setup.log_resume("s1", decision)
+    logging_setup.log_resume("s1", "t1", decision)
     for handler in logging_setup.logger.handlers:
         handler.flush()
 
     text = log_file.read_text(encoding="utf-8")
-    assert 'resume       session=s1 decision={"result": {"total": 7' in text
+    assert 'resume       session=s1 trace=t1 decision={"result": {"total": 7' in text
     assert '"a#2"' in text

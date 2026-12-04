@@ -32,7 +32,7 @@ from typing import Any
 from uuid import uuid4
 
 from fastapi import FastAPI
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
 
@@ -42,6 +42,7 @@ from .config import Settings, get_settings
 from .graph import build_graph
 from .logging_setup import configure as configure_logging
 from .logging_setup import log_chat, log_error, log_resume, log_tool_request
+from .metrics import Metrics
 from .planner import Planner, build_planner
 from .policy import PolicyError, RateLimiter
 from .protocol import ChatRequest, Event, ResumeRequest
@@ -65,6 +66,9 @@ class Runtime:
     sessions: SessionStore
     ledger: ResumeLedger
     inflight: InFlight
+    metrics: Metrics
+    # request_id → 钱包开始处理的时间,用于工具侧耗时(monotonic 秒)
+    pending_since: dict[str, float]
 
 
 def build_checkpointer(settings: Settings) -> Any:
@@ -84,6 +88,7 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
     """按配置装配一份运行时(测试会用它造隔离的实例)。"""
     resolved = settings or get_settings()
     chosen = planner or build_planner(resolved)
+    metrics = Metrics()
     graph = build_graph(
         chosen,
         resolved.max_turns,
@@ -91,6 +96,7 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         context_turns=resolved.context_turns,
         max_context_chars=resolved.context_max_chars,
         checkpointer=build_checkpointer(resolved),
+        metrics=metrics,
     )
     return Runtime(
         settings=resolved,
@@ -101,6 +107,8 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         sessions=SessionStore(resolved.session_ttl_seconds, resolved.session_max_count),
         ledger=ResumeLedger(resolved.audit_size),
         inflight=InFlight(),
+        metrics=metrics,
+        pending_since={},
     )
 
 
@@ -143,17 +151,18 @@ def _sweep(rt: Runtime) -> None:
         _forget(rt, session_id)
 
 
-def _pending_request_id(snapshot: Any) -> str | None:
-    """从图的状态快照里取当前挂起的 request_id(没有就是 None)。"""
+def _pending_payload(snapshot: Any) -> dict[str, Any]:
+    """从图的状态快照里取当前挂起的工具请求(没有就是空 dict)。"""
     for pending in getattr(snapshot, "interrupts", ()) or ():
         value = getattr(pending, "value", pending)
-        if isinstance(value, dict) and value.get("request_id"):
-            return str(value["request_id"])
-    return None
+        if isinstance(value, dict):
+            return value
+    return {}
 
 
-def _has_pending(rt: Runtime, session_id: str) -> bool:
-    return bool(rt.graph.get_state(_config(session_id)).next)
+def _pending_request_id(snapshot: Any) -> str | None:
+    request_id = _pending_payload(snapshot).get("request_id")
+    return str(request_id) if request_id else None
 
 
 def _check_limit(rt: Runtime, session_id: str) -> JSONResponse | None:
@@ -198,15 +207,25 @@ def _translate(rt: Runtime, chunk: dict[str, Any], session_id: str) -> Iterator[
         if node == "__interrupt__":
             # LangGraph 把挂起信息放在一个 Interrupt 对象里,`.value` 就是我们传的 payload
             payload = update[0].value if isinstance(update, (list, tuple)) and update else update
+            trace_id = str(payload.get("trace_id") or "")
             rt.audit.record(
                 session_id,
                 "tool_request",
                 tool=payload.get("tool"),
                 detail={"kind": payload.get("kind")},
             )
+            rt.metrics.inc(
+                "agent_tool_call_total",
+                tool=str(payload.get("tool")),
+                kind=str(payload.get("kind")),
+            )
+            request_id = payload.get("request_id")
+            if request_id:
+                rt.pending_since[str(request_id)] = time.monotonic()
             # 每次挂起只打一次(这个分支对应 SSE 的 tool_request 事件)
             log_tool_request(
                 session_id,
+                trace_id,
                 str(payload.get("tool")),
                 payload.get("args"),
                 str(payload.get("kind")),
@@ -216,13 +235,16 @@ def _translate(rt: Runtime, chunk: dict[str, Any], session_id: str) -> Iterator[
                 tool=payload.get("tool"),
                 kind=payload.get("kind"),
                 args=payload.get("args"),
-                request_id=payload.get("request_id"),
+                request_id=request_id,
+                trace_id=trace_id or None,
             )
             continue
         if not isinstance(update, dict):
             continue
         if update.get("error"):
             rt.audit.record(session_id, "error", detail={"error": update["error"]})
+            rt.metrics.inc("agent_errors_total", code="turn_failed")
+            # trace 由 _stream 统一补上(这里拿不到本轮 id)
             yield Event(type="error", error=str(update["error"]), error_code="turn_failed")
         if node == "request_tool":
             # 工具结果已经写进历史(说明钱包已经回来了)
@@ -231,7 +253,7 @@ def _translate(rt: Runtime, chunk: dict[str, Any], session_id: str) -> Iterator[
                 rt.audit.record(session_id, "loop_guard", detail={"turns": update.get("turns")})
 
 
-def _run(rt: Runtime, input_or_command: Any, session_id: str) -> Iterator[Event]:
+def _run(rt: Runtime, input_or_command: Any, session_id: str, trace_id: str) -> Iterator[Event]:
     """跑一次图,并把它产生的所有东西翻译成 SSE 事件。
 
     同时订阅两种流:
@@ -247,10 +269,11 @@ def _run(rt: Runtime, input_or_command: Any, session_id: str) -> Iterator[Event]
                 text = (chunk or {}).get("text")
                 if text:
                     streamed = True
-                    yield Event(type="text", text=text)
+                    yield Event(type="text", text=text, trace_id=trace_id)
                 continue
 
             for event in _translate(rt, chunk, session_id):
+                event.trace_id = event.trace_id or trace_id
                 if event.type == "tool_request":
                     # 这一轮到此为止(等钱包执行),下一轮的流式状态重置
                     streamed = False
@@ -265,33 +288,46 @@ def _run(rt: Runtime, input_or_command: Any, session_id: str) -> Iterator[Event]
                     and not streamed
                 ):
                     rt.audit.record(session_id, "answer")
-                    yield Event(type="text", text=update["final"])
+                    yield Event(type="text", text=update["final"], trace_id=trace_id)
     except PolicyError as exc:
-        yield Event(type="error", error=str(exc), error_code="policy")
+        rt.metrics.inc("agent_errors_total", code="policy")
+        yield Event(type="error", error=str(exc), error_code="policy", trace_id=trace_id)
     except Exception as exc:  # noqa: BLE001 - 未预期异常也要变成可读事件
-        log_error(session_id, exc)
+        log_error(session_id, trace_id, exc)
         rt.audit.record(session_id, "error", detail={"error": type(exc).__name__})
+        rt.metrics.inc("agent_errors_total", code="internal")
         yield Event(
             type="error",
             error="服务内部错误,请稍后重试(诊断信息已记录)。",
             error_code="internal",
+            trace_id=trace_id,
         )
-    yield Event(type="done")
+    yield Event(type="done", trace_id=trace_id)
 
 
 def _stream(
     rt: Runtime,
     input_or_command: Any,
     session_id: str,
+    trace_id: str,
+    *,
+    phase: str,
     ledger_request_id: str | None = None,
 ) -> Iterator[str]:
-    """把 `_run` 的事件编码成 SSE,并在结束时释放会话锁、必要时记录幂等回放。"""
+    """把 `_run` 的事件编码成 SSE,并在结束时记指标、释放会话锁、记录幂等回放。"""
+    started = time.perf_counter()
     events: list[Event] = []
     try:
-        for event in _run(rt, input_or_command, session_id):
+        for event in _run(rt, input_or_command, session_id, trace_id):
             events.append(event)
             yield _sse(event)
     finally:
+        if phase == "chat":
+            failed = any(event.type == "error" for event in events)
+            rt.metrics.inc("agent_chat_total", status="error" if failed else "ok")
+        rt.metrics.observe(
+            "agent_turn_latency_ms", (time.perf_counter() - started) * 1000, phase=phase
+        )
         if ledger_request_id:
             rt.ledger.record(ledger_request_id, events)
         rt.inflight.leave(session_id)
@@ -312,6 +348,12 @@ def healthz() -> dict[str, Any]:
         "sessions": len(rt.sessions),
         "logFile": str(LOG_FILE),
     }
+
+
+@app.get("/metrics")
+def metrics() -> PlainTextResponse:
+    """Prometheus 文本格式:每轮请求、工具耗时、token、护栏命中、错误分类。"""
+    return PlainTextResponse(_rt().metrics.render(), media_type="text/plain; version=0.0.4")
 
 
 @app.get("/audit")
@@ -345,16 +387,24 @@ def chat(req: ChatRequest) -> StreamingResponse | JSONResponse:
         # 上一轮还挂着一个没完成的工具请求:新一轮对话作废它。
         # 提案在被执行前没有副作用,丢弃是安全的;不这样做会留下"僵尸挂起",
         # 下一次 /resume 会把新对话的状态写坏。
-        if _has_pending(rt, req.session_id):
+        snapshot = rt.graph.get_state(_config(req.session_id))
+        if snapshot.next:
+            stale = _pending_payload(snapshot).get("request_id")
+            if stale:
+                rt.pending_since.pop(str(stale), None)
             _forget(rt, req.session_id)
     except Exception:
         rt.inflight.leave(req.session_id)
         raise
 
-    rt.audit.record(req.session_id, "chat", detail={"chars": len(req.message)})
-    log_chat(req.session_id, len(req.message))
     body = _turn_body(rt, req.session_id, req.message)
-    return StreamingResponse(_stream(rt, body, req.session_id), media_type="text/event-stream")
+    trace_id = str(body["turn_id"])
+    rt.audit.record(req.session_id, "chat", detail={"chars": len(req.message)})
+    log_chat(req.session_id, trace_id, len(req.message))
+    return StreamingResponse(
+        _stream(rt, body, req.session_id, trace_id, phase="chat"),
+        media_type="text/event-stream",
+    )
 
 
 @app.post("/resume", response_model=None)
@@ -383,9 +433,22 @@ def resume(req: ResumeRequest) -> StreamingResponse | JSONResponse:
     if not snapshot.next:
         return _error(409, "no_pending", "当前没有等待结果的工具调用")
 
-    pending_request_id = _pending_request_id(snapshot)
+    pending = _pending_payload(snapshot)
+    pending_request_id = str(pending["request_id"]) if pending.get("request_id") else None
     if req.request_id and pending_request_id and req.request_id != pending_request_id:
         return _error(409, "stale_request", "request_id 与当前挂起的调用不匹配")
+
+    trace_id = str(snapshot.values.get("turn_id") or pending.get("trace_id") or uuid4().hex[:12])
+    if pending_request_id:
+        started_at = rt.pending_since.pop(pending_request_id, None)
+        if started_at is not None:
+            # 含钱包执行 + 用户确认的往返时间:写操作要按 kind="confirm" 过滤看
+            rt.metrics.observe(
+                "agent_tool_latency_ms",
+                (time.monotonic() - started_at) * 1000,
+                tool=str(pending.get("tool") or "unknown"),
+                kind=str(pending.get("kind") or "unknown"),
+            )
 
     if not rt.inflight.enter(req.session_id):
         return _error(409, "busy", "上一轮还在处理中,请稍后再试")
@@ -402,10 +465,17 @@ def resume(req: ResumeRequest) -> StreamingResponse | JSONResponse:
 
     rt.audit.record(req.session_id, "resume", detail={"approved": req.approved})
     # 把钱包回传的内容完整记下来(排查"模型看到了什么"最直接的一条)
-    log_resume(req.session_id, decision)
+    log_resume(req.session_id, trace_id, decision)
     # 重置单轮计时:用户可能花几分钟才确认,不该算进上一段的 90 秒预算
     command = Command(resume=decision, update={"started_at": time.time()})
     return StreamingResponse(
-        _stream(rt, command, req.session_id, ledger_request_id=pending_request_id),
+        _stream(
+            rt,
+            command,
+            req.session_id,
+            trace_id,
+            phase="resume",
+            ledger_request_id=pending_request_id,
+        ),
         media_type="text/event-stream",
     )

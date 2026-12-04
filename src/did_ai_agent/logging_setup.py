@@ -72,30 +72,51 @@ def _render(value: object) -> str:
         return str(value)
 
 
-def log_tool_request(session_id: str, tool: str, args: object, kind: str) -> None:
+def log_tool_request(session_id: str, trace_id: str, tool: str, args: object, kind: str) -> None:
     logger.info(
-        "tool_request session=%s tool=%s kind=%s args=%s", session_id, tool, kind, _render(args)
+        "tool_request session=%s trace=%s tool=%s kind=%s args=%s",
+        session_id,
+        trace_id,
+        tool,
+        kind,
+        _render(args),
     )
 
 
-def log_tool_result(session_id: str, tool: str, result: object) -> None:
-    logger.info("tool_result  session=%s tool=%s result=%s", session_id, tool, _render(result))
+def log_tool_result(session_id: str, trace_id: str, tool: str, result: object) -> None:
+    logger.info(
+        "tool_result  session=%s trace=%s tool=%s result=%s",
+        session_id,
+        trace_id,
+        tool,
+        _render(result),
+    )
 
 
-def log_resume(session_id: str, decision: object) -> None:
+def log_resume(session_id: str, trace_id: str, decision: object) -> None:
     """记录钱包回传的 resume 内容(工具结果 / 用户决定),完整输出、不截断。"""
-    logger.info("resume       session=%s decision=%s", session_id, _render(decision))
+    logger.info(
+        "resume       session=%s trace=%s decision=%s", session_id, trace_id, _render(decision)
+    )
 
 
-def log_loop_guard(session_id: str, tool: str, args: object) -> None:
+def log_loop_guard(session_id: str, trace_id: str, tool: str, args: object) -> None:
     """同一轮里重复调用被拦截(模型绕圈的指纹)。"""
-    logger.warning("loop_guard   session=%s tool=%s args=%s", session_id, tool, _render(args))
+    logger.warning(
+        "loop_guard   session=%s trace=%s tool=%s args=%s",
+        session_id,
+        trace_id,
+        tool,
+        _render(args),
+    )
 
 
-def log_error(session_id: str, exc: BaseException) -> None:
+def log_error(session_id: str, trace_id: str, exc: BaseException) -> None:
     """未预期异常:堆栈进日志,但只把类型给用户看。"""
-    logger.exception("unhandled    session=%s error=%s", session_id, type(exc).__name__)
+    logger.exception(
+        "unhandled    session=%s trace=%s error=%s", session_id, trace_id, type(exc).__name__
+    )
 
 
-def log_chat(session_id: str, chars: int) -> None:
-    logger.info("chat         session=%s chars=%d", session_id, chars)
+def log_chat(session_id: str, trace_id: str, chars: int) -> None:
+    logger.info("chat         session=%s trace=%s chars=%d", session_id, trace_id, chars)

@@ -33,6 +33,7 @@ def test_read_tool_round_trip_then_summarize():
         "args": {"limit": 20},
         # request_id 带轮次:同一会话不同轮的请求不会撞在一起
         "request_id": "g1:turn-0:0:list_credentials",
+        "trace_id": "turn-0",
     }
 
     chunks = _resume(graph, "g1", {"result": [{"type": "A"}, {"type": "B"}]})
@@ -70,7 +71,10 @@ def test_interrupt_is_redacted():
 
 def test_knowledge_tool_runs_on_the_server_without_asking_the_wallet():
     """query_knowledge 是服务端本地工具:不产生 tool_request,也不等 resume。"""
-    graph = build_graph(FakePlanner())
+    from did_ai_agent.metrics import Metrics
+
+    metrics = Metrics()
+    graph = build_graph(FakePlanner(), metrics=metrics)
     cfg = {"configurable": {"thread_id": "local-tool-1"}}
     body = {"session_id": "local-tool-1", "message": "介绍一下 did:swtc 方法", "turns": 0}
     events = list(graph.stream(body, cfg, stream_mode="updates"))
@@ -83,6 +87,8 @@ def test_knowledge_tool_runs_on_the_server_without_asking_the_wallet():
     assert "hits" not in state["history"][0]["result"]
     assert state["history"][0]["result"]["passages"]
     assert state.get("final")
+    # 本地工具也要进指标,否则"工具耗时"只统计到钱包侧
+    assert 'agent_tool_call_total{kind="read",tool="query_knowledge"} 1' in metrics.render()
 
 
 class TimeoutPlanner(Planner):
@@ -114,7 +120,10 @@ class AlwaysTool(Planner):
 
 
 def test_repeated_tool_call_is_blocked_and_reported():
-    graph = build_graph(AlwaysTool(), max_turns=4)
+    from did_ai_agent.metrics import Metrics
+
+    metrics = Metrics()
+    graph = build_graph(AlwaysTool(), max_turns=4, metrics=metrics)
     first = _first_turn(graph, "g6", "查身份")
     assert _interrupt_payload(first)["tool"] == "get_identity"
 
@@ -126,6 +135,7 @@ def test_repeated_tool_call_is_blocked_and_reported():
     assert state["guard_hits"] >= 1
     guarded = [entry for entry in state["history"] if entry.get("guarded")]
     assert guarded and "重复调用" in guarded[0]["result"]["error"]
+    assert 'agent_guard_hit_total{type="duplicate"}' in metrics.render()
 
 
 def test_turn_budget_stops_a_run_that_takes_too_long():
@@ -176,3 +186,29 @@ def test_history_entries_carry_turn_and_timestamp():
     entry = graph.get_state(cfg).values["history"][0]
     assert entry["turn"] == "turn-8"
     assert entry["at"].endswith("+00:00")
+
+
+class TokenPlanner(Planner):
+    """直接给最终回答,并带上 provider 报告的 token 用量。"""
+
+    def plan(self, message, history):
+        return Plan(text="好的", tokens_in=11, tokens_out=4)
+
+
+def test_tokens_and_llm_latency_reach_metrics():
+    from did_ai_agent.metrics import Metrics
+
+    metrics = Metrics()
+    graph = build_graph(TokenPlanner(), metrics=metrics)
+    cfg = {"configurable": {"thread_id": "g10"}}
+    list(
+        graph.stream(
+            {"session_id": "g10", "message": "你好", "turns": 0},
+            cfg,
+            stream_mode="updates",
+        )
+    )
+    text = metrics.render()
+    assert 'agent_tokens_total{direction="in"} 11' in text
+    assert 'agent_tokens_total{direction="out"} 4' in text
+    assert "agent_llm_latency_ms_count 1" in text

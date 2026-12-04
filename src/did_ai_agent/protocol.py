@@ -33,6 +33,8 @@ class Event(BaseModel):
     kind: Literal["read", "confirm"] | None = None
     args: dict[str, Any] | None = None
     request_id: str | None = None
+    # 本轮追踪 id(等于 turn_id):同一次对话的 chat / tool_request / resume 事件共用
+    trace_id: str | None = None
     error: str | None = None
     # 机器可读的失败原因:rate_limited / policy / turn_failed / internal …
     error_code: str | None = None

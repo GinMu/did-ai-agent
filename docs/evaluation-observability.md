@@ -227,17 +227,17 @@ L1 保证"代码没坏",L2 保证"任务能做对",L3 保证"线上看得见",L4
 
 ## 9. TODO
 
-| 编号 | 事项 | 依赖 |
-| --- | --- | --- |
-| E1 | 日志补 `turn`/`latency_ms`/`error_code` | 无 |
-| E2 | 评测目录与轨迹断言 helper | 无 |
-| E3 | 20 条评测用例 + CI 门禁 | E2 |
-| E4 | token 计量 | 无 |
-| E5 | `/metrics` 端点 | E1 |
-| E6 | trace id 贯穿 | E1 |
-| E7 | Langfuse 或 OTel 接入 | E5、E6 |
-| E8 | judge 校准集 | E3 |
-| E9 | 线上抽样与告警 | E5、E6 |
+| 编号 | 事项 | 依赖 | 状态 |
+| --- | --- | --- | --- |
+| E1 | 日志补 `turn`/`latency_ms`/`error_code` | 无 | 部分:日志有 `trace`;`error_code` 在 SSE,耗时在指标 |
+| E2 | 评测目录与轨迹断言 helper | 无 | 已实现(`tests/evals/`) |
+| E3 | 20 条评测用例 + CI 门禁 | E2 | 已实现(20 条,`pytest` 即门禁) |
+| E4 | token 计量 | 无 | 已实现(`agent_tokens_total`) |
+| E5 | `/metrics` 端点 | E1 | 已实现(Prometheus 文本) |
+| E6 | trace id 贯穿 | E1 | 已实现(SSE + 日志) |
+| E7 | Langfuse 或 OTel 接入 | E5、E6 | 未做 |
+| E8 | judge 校准集 | E3 | 未做 |
+| E9 | 线上抽样与告警 | E5、E6 | 未做 |
 
 ## 10. 相关文档与代码
 
@@ -251,3 +251,5 @@ L1 保证"代码没坏",L2 保证"任务能做对",L3 保证"线上看得见",L4
 | 日志实现 | `src/did_ai_agent/logging_setup.py` |
 | 审计环形缓冲 | `src/did_ai_agent/audit.py` |
 | SSE 事件与错误翻译 | `src/did_ai_agent/app.py` |
+| 指标(计数器/直方图) | `src/did_ai_agent/metrics.py` |
+| 评测用例与执行器 | `tests/evals/`、`scripts/run_evals.py` |

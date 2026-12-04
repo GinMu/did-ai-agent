@@ -36,6 +36,9 @@ class Plan:
     # assistant(tool_calls) → tool(结果) 两条消息的 id 必须对得上,否则 400。
     # 我们自己生成的计划(FakePlanner)也要给一个稳定 id。
     tool_call_id: str | None = None
+    # provider 报告的 token 用量(没有就保持 0);用于 /metrics 计量
+    tokens_in: int = 0
+    tokens_out: int = 0
 
 
 @dataclass
@@ -173,6 +176,24 @@ _SYSTEM_PROMPT = (
 )
 
 
+def _usage_from(message: Any) -> tuple[int, int]:
+    """从模型响应里取 (输入 tokens, 输出 tokens);取不到就返回 (0, 0)。
+
+    两个来源:`usage_metadata`(langchain-core 标准字段)和
+    `response_metadata.token_usage`(OpenAI 兼容端点的原始字段)。
+    """
+    metadata = getattr(message, "usage_metadata", None)
+    if isinstance(metadata, dict) and metadata:
+        return int(metadata.get("input_tokens") or 0), int(metadata.get("output_tokens") or 0)
+    raw = (getattr(message, "response_metadata", None) or {}).get("token_usage") or {}
+    if isinstance(raw, dict) and raw:
+        return (
+            int(raw.get("prompt_tokens") or raw.get("input_tokens") or 0),
+            int(raw.get("completion_tokens") or raw.get("output_tokens") or 0),
+        )
+    return 0, 0
+
+
 def _content_text(content: Any) -> str:
     """LangChain 的 content 可能是 str,也可能是 [{type:text,text:...}] 这种分片列表。"""
     if isinstance(content, str):
@@ -221,6 +242,8 @@ class LangChainPlanner(Planner):
                 # 再由 graph 的 plan_node 翻译成可读的 error 事件。
                 request_timeout=timeout,
                 max_retries=1,
+                # 流式时也让 provider 在最后一片带上 usage,否则计量永远是 0
+                stream_usage=True,
             )
         else:
             from langchain.chat_models import init_chat_model  # type: ignore[import-not-found]
@@ -286,14 +309,27 @@ class LangChainPlanner(Planner):
             yield Delta(plan=Plan(text=""))
             return
 
+        tokens_in, tokens_out = _usage_from(merged)
         for call in getattr(merged, "tool_calls", []) or []:
             name = call.get("name")
             if name in self._tool_names:  # 白名单:模型说了不算
                 yield Delta(
-                    plan=Plan(tool=name, args=call.get("args") or {}, tool_call_id=call.get("id"))
+                    plan=Plan(
+                        tool=name,
+                        args=call.get("args") or {},
+                        tool_call_id=call.get("id"),
+                        tokens_in=tokens_in,
+                        tokens_out=tokens_out,
+                    )
                 )
                 return
-        yield Delta(plan=Plan(text=_content_text(getattr(merged, "content", ""))))
+        yield Delta(
+            plan=Plan(
+                text=_content_text(getattr(merged, "content", "")),
+                tokens_in=tokens_in,
+                tokens_out=tokens_out,
+            )
+        )
 
 
 def build_planner(settings: Any) -> Planner:

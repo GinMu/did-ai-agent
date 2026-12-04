@@ -34,6 +34,7 @@ from langgraph.types import interrupt
 
 from .knowledge import search_knowledge
 from .logging_setup import log_loop_guard, log_tool_result
+from .metrics import Metrics
 from .planner import Planner
 from .policy import PolicyError, redact, validate_call
 from .tools.registry import TOOLS
@@ -56,6 +57,8 @@ class AgentState(TypedDict, total=False):
     started_at: float  # 本轮的起始时间(epoch 秒,用于单轮总时长上限)
     guard_hits: int  # 本轮被重复调用拦截的次数
     guarded: bool  # 本次 request_tool 更新是否来自重复调用拦截(仅供事件层上报)
+    tokens_in: int  # 本轮模型输入 tokens(provider 报告,取不到就是 0)
+    tokens_out: int  # 本轮模型输出 tokens
 
 
 def _explain(exc: Exception) -> str:
@@ -140,6 +143,21 @@ def _rendered_size(entry: dict[str, Any]) -> int:
         return len(str(entry))
 
 
+def _observe_llm(metrics: Metrics | None, started: float) -> None:
+    if metrics is not None:
+        metrics.observe("agent_llm_latency_ms", (time.perf_counter() - started) * 1000)
+
+
+def _usage_update(state: AgentState, plan: Any, metrics: Metrics | None) -> dict[str, int]:
+    """累计 token,并记到指标里(provider 没给就是 0,不做估算)。"""
+    tokens_in = int(state.get("tokens_in", 0) or 0) + int(plan.tokens_in or 0)
+    tokens_out = int(state.get("tokens_out", 0) or 0) + int(plan.tokens_out or 0)
+    if metrics is not None and (plan.tokens_in or plan.tokens_out):
+        metrics.inc("agent_tokens_total", plan.tokens_in or 0, direction="in")
+        metrics.inc("agent_tokens_total", plan.tokens_out or 0, direction="out")
+    return {"tokens_in": tokens_in, "tokens_out": tokens_out}
+
+
 def select_context(
     history: list[dict[str, Any]],
     turn_id: str,
@@ -186,6 +204,7 @@ def build_graph(
     guard_duplicates: bool = True,
     checkpointer: Any | None = None,
     clock: Any = time.time,
+    metrics: Metrics | None = None,
 ) -> Any:
     """编译图。`planner` 与 `checkpointer` 可注入(离线测试各用各的)。"""
 
@@ -214,22 +233,26 @@ def build_graph(
         context = select_context(
             list(state.get("history", [])), turn_id, context_turns, max_context_chars
         )
+        started = time.perf_counter()
         try:
             plan = _stream_text(planner, state.get("message", ""), context)
         except Exception as exc:  # 规划失败也要变成用户能看懂的信息
+            _observe_llm(metrics, started)
             return {"error": f"规划失败:{_explain(exc)}", "pending": None}
+        _observe_llm(metrics, started)
         if plan is None:
             return {"error": "规划失败:模型没有返回结果", "pending": None}
+        usage = _usage_update(state, plan, metrics)
 
         # 不需要工具 → 直接把文字作为最终回答
         if plan.tool is None:
-            return {"final": plan.text or "我没有更多信息了。", "pending": None}
+            return {"final": plan.text or "我没有更多信息了。", "pending": None, **usage}
 
         # 需要工具 → 先过策略校验(白名单 + 参数 schema),不合格就拒绝
         try:
             args = validate_call(plan.tool, plan.args)
         except PolicyError as exc:
-            return {"error": str(exc), "pending": None}
+            return {"error": str(exc), "pending": None, **usage}
 
         kind = "confirm" if TOOLS[plan.tool].kind == "write" else "read"
         return {
@@ -243,6 +266,7 @@ def build_graph(
                 "tool_call_id": plan.tool_call_id,
             },
             "final": None,
+            **usage,
         }
 
     def request_tool_node(state: AgentState) -> dict[str, Any]:
@@ -275,7 +299,9 @@ def build_graph(
                 "error": "重复调用已被拦截:同一个工具和参数本轮已经调用过,请换一种方式或直接回答。"
             }
             entry["guarded"] = True
-            log_loop_guard(state.get("session_id", ""), pending["tool"], pending["args"])
+            if metrics is not None:
+                metrics.inc("agent_guard_hit_total", type="duplicate")
+            log_loop_guard(state.get("session_id", ""), turn_id, pending["tool"], pending["args"])
             return {
                 "history": [*history, entry],
                 "pending": None,
@@ -285,10 +311,18 @@ def build_graph(
             }
 
         if pending.get("local"):
+            local_started = time.perf_counter()
             result = search_knowledge(
                 str(pending["args"].get("query", "")), int(pending["args"].get("top_k", 4))
             )
-            log_tool_result(state.get("session_id", ""), pending["tool"], result)
+            if metrics is not None:
+                metrics.inc("agent_tool_call_total", tool=pending["tool"], kind=pending["kind"])
+                metrics.observe(
+                    "agent_tool_latency_ms",
+                    (time.perf_counter() - local_started) * 1000,
+                    tool=pending["tool"],
+                )
+            log_tool_result(state.get("session_id", ""), turn_id, pending["tool"], result)
             # 模型只拿"素材正文":片段 id / 来源 / 分数留在日志里,
             # 否则模型容易把检索元信息原样抄进回答(用户明确要求不要)
             entry["result"] = {
@@ -308,6 +342,7 @@ def build_graph(
                 "tool": pending["tool"],
                 "kind": pending["kind"],
                 "args": pending["args"],
+                "trace_id": turn_id,
                 "request_id": (
                     f"{state.get('session_id', '')}:{turn_id}:"
                     f"{state.get('turns', 0)}:{pending['tool']}"
@@ -316,7 +351,7 @@ def build_graph(
         )
         # 把这次调用的结果记进历史 —— 下一轮 plan 就能看到它,从而实现多步规划
         # 日志:钱包回来了什么(摘要;过长会截断)
-        log_tool_result(state.get("session_id", ""), pending["tool"], decision)
+        log_tool_result(state.get("session_id", ""), turn_id, pending["tool"], decision)
         entry["result"] = decision
         return {
             "history": [*history, entry],

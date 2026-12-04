@@ -139,7 +139,7 @@ data: {"type":"done"}
 | type | 含义 |
 | --- | --- |
 | `text` | 文本(可多段) |
-| `tool_request` | 需要**钱包本机**执行:`{tool, kind, args, request_id}`,写操作 `kind="confirm"` |
+| `tool_request` | 需要**钱包本机**执行:`{tool, kind, args, request_id, trace_id}`,写操作 `kind="confirm"` |
 | `error` | 可展示的失败,带 `error_code` |
 | `done` | 本轮结束 |
 
@@ -171,7 +171,11 @@ data: {"type":"done"}
 ### 其他
 
 - `GET /healthz` → 版本、planner 类型、工具数、checkpointer、当前会话数
+- `GET /metrics` → Prometheus 文本:每轮成功率、轮次/模型/工具耗时直方图、token 用量、护栏命中、错误分类
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
+
+每个 SSE 事件都带 `trace_id`(等于本轮的 `turn_id`):`/chat` → `tool_request` → `/resume`
+的事件与日志可以用它串起来。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

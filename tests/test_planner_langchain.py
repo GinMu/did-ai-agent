@@ -153,3 +153,36 @@ def test_tool_result_is_replayed_as_a_user_message(stub):
     last = messages[-1]
     assert last["role"] == "user"
     assert "list_credentials" in last["content"] and "7" in last["content"]
+
+
+class _UsageModel:
+    """只回一个带 usage_metadata 的分片。"""
+
+    def stream(self, messages):
+        from langchain_core.messages import AIMessageChunk
+
+        return iter(
+            [
+                AIMessageChunk(
+                    content="hi",
+                    usage_metadata={"input_tokens": 11, "output_tokens": 4, "total_tokens": 15},
+                )
+            ]
+        )
+
+
+def test_token_usage_is_carried_on_the_plan():
+    plan = LangChainPlanner(_UsageModel()).plan("你好", [])
+    assert (plan.tokens_in, plan.tokens_out) == (11, 4)
+
+
+def test_usage_falls_back_to_openai_response_metadata():
+    from types import SimpleNamespace
+
+    from did_ai_agent.planner import _usage_from
+
+    message = SimpleNamespace(
+        usage_metadata=None,
+        response_metadata={"token_usage": {"prompt_tokens": 7, "completion_tokens": 3}},
+    )
+    assert _usage_from(message) == (7, 3)
