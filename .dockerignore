@@ -1,0 +1,12 @@
+.git
+.venv
+.uv-cache
+data
+logs
+docs
+tests
+knowledge/sources
+__pycache__
+*.py[cod]
+.pytest_cache
+.ruff_cache

@@ -21,6 +21,14 @@ curl -s localhost:8099/healthz | jq
 ```
 
 默认用**确定性假模型**(`DID_AI_PLANNER=fake`),离线可跑、可测试。
+会话默认落 SQLite(`data/checkpoints.sqlite`),所以进程重启后没跑完的对话还能 `/resume`。
+
+容器里跑:
+
+```sh
+docker build -t did-ai-agent .
+docker run --rm -p 8099:8099 -v "$PWD/data:/app/data" did-ai-agent
+```
 
 ## 接真实模型(DeepSeek)
 
@@ -89,12 +97,24 @@ data: {"type":"done"}
   plan → 直接回答
 ```
 
-两道保险:
+四道保险:
 
 | 保险 | 位置 |
 | --- | --- |
 | `max_turns`(默认 6) | `graph.plan_node` 开头:超过就收尾,防止模型绕圈 |
+| 单轮时长(默认 90 秒) | `plan_node`:模型或钱包任一侧卡住,这一轮都要能收尾 |
+| 重复调用拦截 | `request_tool_node`:同一轮同工具同参数,第二次直接把错误喂回模型 |
 | 策略校验 | 每次工具调用都要过 `validate_call`(白名单 + 参数 schema) |
+
+## 会话与上下文
+
+| 事项 | 默认 | 说明 |
+| --- | --- | --- |
+| 会话状态 | `data/checkpoints.sqlite` | 进程重启后未完成的对话仍能 `/resume` |
+| 跨轮上下文 | 0(只看本轮) | 每轮清空工具历史,避免把上一轮的旧数据当现状;要指代上一轮时设 `DID_AI_CONTEXT_TURNS=1..2` |
+| 上下文预算 | 8000 字符 | 按轮裁剪后再按字符丢最旧的条目 |
+| 会话 TTL | 30 分钟 | 过期后 `/resume` 返回 410;容量超 1000 按 LRU 淘汰 |
+| 在途互斥 | 每会话 1 个 | 同一会话上一轮没结束时,新请求返回 409 `busy` |
 
 ## HTTP 契约
 
@@ -110,19 +130,37 @@ data: {"type":"done"}
 | --- | --- |
 | `text` | 文本(可多段) |
 | `tool_request` | 需要**钱包本机**执行:`{tool, kind, args, request_id}`,写操作 `kind="confirm"` |
-| `error` | 可展示的失败 |
+| `error` | 可展示的失败,带 `error_code` |
 | `done` | 本轮结束 |
 
 ### `POST /resume`
 
 ```json
-{ "session_id": "u1-s1", "result": [...] }        // 读工具:直接回传结果
-{ "session_id": "u1-s1", "approved": true }       // 写工具:回传用户决定
+{ "session_id": "u1-s1", "request_id": "u1-s1:9f2c:0:list_credentials", "result": [...] }
+{ "session_id": "u1-s1", "request_id": "u1-s1:9f2c:2:propose_sign_message", "approved": true }
 ```
+
+`request_id` 是 `tool_request` 事件里带回来的那个,**原样回传**:
+
+- 同一个 `request_id` 重复提交 → 回放上次的 SSE,不重新执行、不重复计费;
+- 与当前挂起的调用不匹配 → `409 stale_request`(说明客户端状态乱序了)。
+
+### 状态码(客户端按 `error_code` 分支,不要按文案)
+
+| 状态 | `error_code` | 含义与处置 |
+| --- | --- | --- |
+| 409 | `busy` | 同一会话上一轮还没结束;稍后重试 |
+| 409 | `no_pending` | 没有等待结果的工具调用(已完成或会话不对) |
+| 409 | `stale_request` | `request_id` 与当前挂起不匹配;重新拉状态 |
+| 410 | `session_expired` | 会话超过 TTL;换一个新 `session_id` 重新开始 |
+| 429 | `rate_limited` | 触发限流;退避后重试 |
+
+`/resume` 与 `/chat` 共用同一个限流窗口。新一轮 `/chat` 会作废上一轮没完成的工具请求
+(提案在被执行前没有副作用),不会留下"僵尸挂起"。
 
 ### 其他
 
-- `GET /healthz` → 版本、planner 类型、工具数
+- `GET /healthz` → 版本、planner 类型、工具数、checkpointer、当前会话数
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
@@ -167,12 +205,13 @@ npx markdownlint-cli2 "*.md" "docs/**/*.md"
 ## 开发
 
 ```sh
-uv run pytest -q          # 单测:策略/工具/图/接口
+uv run pytest -q          # 单测:策略/工具/图/接口/会话生命周期
 uv run ruff check .       # 静态检查
 uv run ruff format --check .
 ```
 
-测试全部离线:假模型 + `TestClient`,不打真模型。
+测试全部离线:假模型 + `TestClient`,不打真模型。CI([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
+跑同样的三道检查,外加一次 `docker build`。
 
 ## 路线
 

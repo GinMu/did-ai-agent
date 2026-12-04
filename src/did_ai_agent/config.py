@@ -19,6 +19,22 @@ class Settings(BaseSettings):
     rate_limit_per_min: int = 30
     audit_size: int = 200
 
+    # 会话生命周期:过期后 /resume 返回 410;容量按 LRU 淘汰
+    session_ttl_seconds: int = 1800
+    session_max_count: int = 1000
+
+    # 上下文边界:0 = 只看本轮;N = 最近 N 轮(轮以 turn_id 划分)
+    context_turns: int = 0
+    context_max_chars: int = 8000
+
+    # 超时:单次模型调用 / 单轮总时长(含所有工具往返)
+    model_timeout_seconds: float = 60.0
+    turn_timeout_seconds: float = 90.0
+
+    # checkpointer:sqlite(默认,重启不丢) | memory(测试用)
+    checkpoint_backend: str = "sqlite"
+    checkpoint_path: str = "data/checkpoints.sqlite"
+
 
 @lru_cache
 def get_settings() -> Settings:

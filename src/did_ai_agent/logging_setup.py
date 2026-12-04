@@ -87,5 +87,15 @@ def log_resume(session_id: str, decision: object) -> None:
     logger.info("resume       session=%s decision=%s", session_id, _render(decision))
 
 
+def log_loop_guard(session_id: str, tool: str, args: object) -> None:
+    """同一轮里重复调用被拦截(模型绕圈的指纹)。"""
+    logger.warning("loop_guard   session=%s tool=%s args=%s", session_id, tool, _render(args))
+
+
+def log_error(session_id: str, exc: BaseException) -> None:
+    """未预期异常:堆栈进日志,但只把类型给用户看。"""
+    logger.exception("unhandled    session=%s error=%s", session_id, type(exc).__name__)
+
+
 def log_chat(session_id: str, chars: int) -> None:
     logger.info("chat         session=%s chars=%d", session_id, chars)

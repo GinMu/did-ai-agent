@@ -1,7 +1,9 @@
+import json
+
 from langgraph.types import Command
 
-from did_ai_agent.graph import build_graph
-from did_ai_agent.planner import FakePlanner
+from did_ai_agent.graph import build_graph, select_context
+from did_ai_agent.planner import FakePlanner, Plan, Planner
 
 
 def _first_turn(graph, session: str, message: str):
@@ -29,7 +31,8 @@ def test_read_tool_round_trip_then_summarize():
         "tool": "list_credentials",
         "kind": "read",
         "args": {"limit": 20},
-        "request_id": "g1:list_credentials:0",
+        # request_id 带轮次:同一会话不同轮的请求不会撞在一起
+        "request_id": "g1:turn-0:0:list_credentials",
     }
 
     chunks = _resume(graph, "g1", {"result": [{"type": "A"}, {"type": "B"}]})
@@ -80,3 +83,96 @@ def test_knowledge_tool_runs_on_the_server_without_asking_the_wallet():
     assert "hits" not in state["history"][0]["result"]
     assert state["history"][0]["result"]["passages"]
     assert state.get("final")
+
+
+class TimeoutPlanner(Planner):
+    """模拟 provider 超时:错误要变成可读提示,而不是 500。"""
+
+    def plan(self, message, history):
+        raise TimeoutError("Request timed out")
+
+
+def test_planner_timeout_becomes_a_readable_error():
+    graph = build_graph(TimeoutPlanner())
+    cfg = {"configurable": {"thread_id": "g9"}}
+    chunks = list(
+        graph.stream(
+            {"session_id": "g9", "message": "你好", "turns": 0},
+            cfg,
+            stream_mode="updates",
+        )
+    )
+    error = next((c["plan"]["error"] for c in chunks if c.get("plan", {}).get("error")), "")
+    assert "超时" in error
+
+
+class AlwaysTool(Planner):
+    """一直要同一个工具:用来验证"本轮重复调用"的拦截。"""
+
+    def plan(self, message, history):
+        return Plan(tool="get_identity", args={}, tool_call_id="same")
+
+
+def test_repeated_tool_call_is_blocked_and_reported():
+    graph = build_graph(AlwaysTool(), max_turns=4)
+    first = _first_turn(graph, "g6", "查身份")
+    assert _interrupt_payload(first)["tool"] == "get_identity"
+
+    # 钱包回来之后模型又要一次同样的调用:第二次不再挂起,而是把错误喂回模型
+    second = _resume(graph, "g6", {"result": {"did": "did:swtc:abc"}})
+    assert _interrupt_payload(second) is None, second
+
+    state = graph.get_state({"configurable": {"thread_id": "g6"}}).values
+    assert state["guard_hits"] >= 1
+    guarded = [entry for entry in state["history"] if entry.get("guarded")]
+    assert guarded and "重复调用" in guarded[0]["result"]["error"]
+
+
+def test_turn_budget_stops_a_run_that_takes_too_long():
+    now = [0.0]
+    graph = build_graph(FakePlanner(), turn_budget_seconds=10, clock=lambda: now[0])
+    now[0] = 11.0  # 模拟"模型/钱包卡了 11 秒"
+    cfg = {"configurable": {"thread_id": "g7"}}
+    chunks = list(
+        graph.stream(
+            {"session_id": "g7", "message": "你好", "turns": 0, "started_at": 0.0},
+            cfg,
+            stream_mode="updates",
+        )
+    )
+    error = next((c["plan"]["error"] for c in chunks if c.get("plan", {}).get("error")), "")
+    assert "超过 10 秒" in error
+
+
+def test_select_context_keeps_only_the_current_turn():
+    history = [
+        {"turn": "t1", "tool": "list_credentials", "args": {}, "result": {"a": "x" * 50}},
+        {"turn": "t2", "tool": "list_credentials", "args": {}, "result": {"a": "y" * 50}},
+    ]
+    assert select_context(history, "t2", context_turns=0, max_chars=100_000) == [history[1]]
+    assert select_context(history, "t2", context_turns=2, max_chars=100_000) == history
+
+
+def test_select_context_drops_the_oldest_when_over_budget():
+    history = [
+        {"turn": "t1", "tool": "list_credentials", "args": {}, "result": {"a": "x" * 50}},
+        {"turn": "t2", "tool": "list_credentials", "args": {}, "result": {"a": "y" * 50}},
+    ]
+    one_entry = len(json.dumps(history[0], ensure_ascii=False))
+    # 预算只够放一条:先按轮保留两条,再按字符丢掉最旧的一条
+    assert select_context(history, "t2", context_turns=2, max_chars=one_entry) == [history[1]]
+
+
+def test_history_entries_carry_turn_and_timestamp():
+    graph = build_graph(FakePlanner())
+    cfg = {"configurable": {"thread_id": "g8"}}
+    body = {
+        "session_id": "g8",
+        "message": "介绍一下 did:swtc 方法",
+        "turns": 0,
+        "turn_id": "turn-8",
+    }
+    list(graph.stream(body, cfg, stream_mode="updates"))
+    entry = graph.get_state(cfg).values["history"][0]
+    assert entry["turn"] == "turn-8"
+    assert entry["at"].endswith("+00:00")

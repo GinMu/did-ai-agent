@@ -206,6 +206,7 @@ class LangChainPlanner(Planner):
         temperature: float = 0.0,
         api_key: str = "",
         base_url: str | None = None,
+        timeout: float | None = None,
     ) -> LangChainPlanner:
         # 延迟导入:离线/测试环境不需要装 provider 包
         if model_id.startswith("deepseek:"):
@@ -216,6 +217,10 @@ class LangChainPlanner(Planner):
                 temperature=temperature,
                 api_key=api_key or None,
                 api_base=base_url or None,
+                # 上游卡住时不要让请求一直挂着:单次调用超时由 provider 抛错,
+                # 再由 graph 的 plan_node 翻译成可读的 error 事件。
+                request_timeout=timeout,
+                max_retries=1,
             )
         else:
             from langchain.chat_models import init_chat_model  # type: ignore[import-not-found]
@@ -225,6 +230,8 @@ class LangChainPlanner(Planner):
                 kwargs["api_key"] = api_key
             if base_url:
                 kwargs["base_url"] = base_url
+            if timeout:
+                kwargs["timeout"] = timeout
             model = init_chat_model(model_id, **kwargs)
         return cls(model.bind_tools(tool_schemas()))
 
@@ -299,5 +306,6 @@ def build_planner(settings: Any) -> Planner:
             temperature=settings.temperature,
             api_key=resolve_api_key(settings),
             base_url=settings.base_url or None,
+            timeout=settings.model_timeout_seconds or None,
         )
     return FakePlanner()

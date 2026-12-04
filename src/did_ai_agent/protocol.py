@@ -19,6 +19,8 @@ class ChatRequest(BaseModel):
 
 class ResumeRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
+    # tool_request 事件里带回来的请求 id:用于幂等回放,也用于拒绝"回错轮"的结果
+    request_id: str | None = Field(default=None, max_length=200)
     approved: bool | None = None
     result: Any | None = None
     reason: str | None = None
@@ -32,3 +34,5 @@ class Event(BaseModel):
     args: dict[str, Any] | None = None
     request_id: str | None = None
     error: str | None = None
+    # 机器可读的失败原因:rate_limited / policy / turn_failed / internal …
+    error_code: str | None = None
