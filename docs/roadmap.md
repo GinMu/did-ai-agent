@@ -17,12 +17,16 @@
 | W4 | CI 与镜像 | P0 | 测试、lint、文档守卫进 CI;服务可一键起 |
 | W5 | 评测集 + 轨迹断言 | P1 | 20 条用例锁住"工具序列 + 最终事实" |
 | W6 | trace / 指标 / token 计量 | P1 | 从"翻日志猜"变成"看指标查" |
-| W7 | 工具结果信封与字段白名单 | P1 | 钱包回传的数据只当数据,且有长度上界 |
-| W8 | 钱包联调契约 | P1 | 版本号、错误码、`request_id` 幂等 |
-| W9 | 成本预算与降级 | P1 | 每会话 token 上限,超限降级而不是烧穿 |
+| W7 | 工具结果信封与字段白名单 | 暂缓 | 钱包回传的数据只当数据,且有长度上界 |
+| W8 | 钱包联调契约 | 暂缓 | 版本号、错误码、`request_id` 幂等 |
+| W9 | 成本预算与降级 | 暂缓 | 每会话 token 上限,超限降级而不是烧穿 |
 | W10 | 产品主线落地 | P2 | A(DID 助手)或 B(交易风险),选一条做深 |
 
-W1–W4(P0)已完成;W5–W9 是 P1;W10 等你拍板主线。
+W1–W4(P0)已完成;P1 本轮只做 W5、W6 —— W7、W8、W9 先排除;W10 等你拍板主线。
+
+> 被排除的三项不是不重要,而是这一轮不排期:W7(工具结果信封)在接外部数据源之前风险可控;
+> W8(钱包联调契约)要等钱包侧一起定;W9(成本预算)依赖 W6 的 token 计量,先把 W6 做完
+> 才有数可管。需要时从本节直接捡起来。
 
 ## 1. 现状:代码在 P0/P1,文档在 P2/P3
 
@@ -74,7 +78,7 @@ B 线尤其需要:风险报告一旦给出"低风险",用户是会拿真金白�
 | W1 | 已完成 | `app.py` 的 409/410/幂等回放 + `sessions.py` 的 TTL/LRU |
 | W2 | 已完成 | [`select_context`](../src/did_ai_agent/graph.py) + `/chat` 每轮重置 history |
 | W3 | 已完成 | 单轮时长上限、重复调用拦截、`request_timeout` |
-| W4 | 已完成 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml)、[`Dockerfile`](../Dockerfile) |
+| W4 | 已完成 | CI + [`Dockerfile`](../Dockerfile) + [`scripts/smoke_container.sh`](../scripts/smoke_container.sh)(构建后起容器验 `/healthz`、`/chat`、`/resume`) |
 
 **残差(留给 P1)**:TTL 只对本次进程见过的会话生效 —— 重启后 SQLite 里的旧线程
 不会被自动清理,需要一个定期清理任务;`DID_AI_CONTEXT_TURNS > 0` 时提示词有界,

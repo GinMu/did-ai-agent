@@ -23,12 +23,22 @@ curl -s localhost:8099/healthz | jq
 默认用**确定性假模型**(`DID_AI_PLANNER=fake`),离线可跑、可测试。
 会话默认落 SQLite(`data/checkpoints.sqlite`),所以进程重启后没跑完的对话还能 `/resume`。
 
-容器里跑:
+容器里跑(镜像以非 root 运行,所以用**命名卷**存会话;bind mount 需要先对齐 uid 10001):
 
 ```sh
 docker build -t did-ai-agent .
-docker run --rm -p 8099:8099 -v "$PWD/data:/app/data" did-ai-agent
+docker run --rm -p 8099:8099 -v did-ai-data:/app/data did-ai-agent
 ```
+
+镜像自带 `HEALTHCHECK`;想确认它"不只是能构建、还能跑",用同一个脚本:
+
+```sh
+docker build -t did-ai-agent:ci .
+sh scripts/smoke_container.sh did-ai-agent:ci 8099
+```
+
+脚本会起容器、等 `/healthz`、发一次 `/chat` 拿到 `tool_request`、再 `/resume` 一次,
+任何一步不对就以非零退出并打印容器日志。
 
 ## 接真实模型(DeepSeek)
 
@@ -211,7 +221,7 @@ uv run ruff format --check .
 ```
 
 测试全部离线:假模型 + `TestClient`,不打真模型。CI([`.github/workflows/ci.yml`](.github/workflows/ci.yml))
-跑同样的三道检查,外加一次 `docker build`。
+跑同样的三道检查,再构建镜像并用 [`scripts/smoke_container.sh`](scripts/smoke_container.sh) 做一次容器冒烟。
 
 ## 路线
 
