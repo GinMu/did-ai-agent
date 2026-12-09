@@ -40,6 +40,7 @@ from . import __version__
 from .audit import AuditLog
 from .config import Settings, get_settings
 from .graph import build_graph
+from .intel import GoPlusClient, GoPlusIntel, IntelStore
 from .logging_setup import configure as configure_logging
 from .logging_setup import log_chat, log_error, log_resume, log_tool_request
 from .metrics import Metrics
@@ -82,6 +83,8 @@ class Runtime:
     inflight: InFlight
     fact_source: FactSource
     chains: dict[int, ChainConfig]
+    intel: IntelStore
+    goplus: GoPlusIntel | None
     metrics: Metrics
     # request_id → 钱包开始处理的时间,用于工具侧耗时(monotonic 秒)
     pending_since: dict[str, float]
@@ -105,6 +108,15 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
     resolved = settings or get_settings()
     chosen = planner or build_planner(resolved)
     chains = build_chains(resolved)
+    intel = IntelStore.open(resolved.intel_db) if resolved.intel_enabled else IntelStore.empty()
+    goplus = None
+    if resolved.goplus_enabled:
+        goplus = GoPlusIntel(
+            intel,
+            GoPlusClient(resolved.goplus_app_key, resolved.goplus_app_secret),
+            ttl_seconds=resolved.goplus_ttl_seconds,
+            max_checks=resolved.goplus_max_checks,
+        )
     metrics = Metrics()
     graph = build_graph(
         chosen,
@@ -126,6 +138,8 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         inflight=InFlight(),
         fact_source=build_fact_source(resolved, chains),
         chains=chains,
+        intel=intel,
+        goplus=goplus,
         metrics=metrics,
         pending_since={},
     )
@@ -376,6 +390,20 @@ def risk_chains() -> dict[str, Any]:
     return {"chains": describe_chains(_rt().chains)}
 
 
+@app.get("/risk/intel")
+def risk_intel() -> dict[str, Any]:
+    """本地情报库状态:是否可用、标签/危险地址条数、各来源的同步时间与 ETag。"""
+    stats = _rt().intel.stats()
+    goplus = _rt().goplus
+    stats["goplus"] = {
+        "enabled": goplus is not None,
+        "mode": (
+            None if goplus is None else ("authenticated" if goplus.authenticated else "anonymous")
+        ),
+    }
+    return stats
+
+
 @app.post("/risk/analyze", response_model=None)
 def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
     """分析一笔**已上链**交易:取证 → 规则 → 报告(不含叙述,叙述交给 agent)。
@@ -398,6 +426,10 @@ def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
         rt.metrics.inc("agent_errors_total", code="invalid_tx_hash")
         return _error(400, "invalid_tx_hash", str(exc))
 
+    # 情报库缺失/未更新时 enrich 会把 intel_loaded 标成 False,规则据此降级
+    facts = rt.intel.enrich(facts)
+    if rt.goplus is not None:
+        facts = rt.goplus.enrich(facts)
     report = analyze_transaction(facts)
     rt.metrics.inc("agent_risk_analysis_total", verdict=report.verdict.level.value)
     return JSONResponse(report.model_dump(mode="json"))

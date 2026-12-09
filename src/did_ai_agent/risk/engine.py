@@ -99,5 +99,6 @@ def analyze(facts: TxFacts, *, evaluated_at: datetime | None = None) -> RiskRepo
         verdict=verdict,
         findings=findings,
         simulation=facts.simulation,
+        labels=dict(facts.address_labels),
         meta=meta,
     )

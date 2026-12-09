@@ -191,3 +191,52 @@ def test_demo_fixtures_keep_their_expected_verdict(name, level):
     """演示数据也是回归数据:改规则时这四个结论必须仍然成立。"""
     payload = json.loads((FIXTURES / f"{name}.json").read_text(encoding="utf-8"))
     assert analyze(TxFacts.model_validate(payload)).verdict.level == level
+
+
+def test_flagged_to_address_is_critical_with_evidence():
+    report = analyze(
+        facts(
+            to=SPENDER,
+            calls=[],
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            address_flags={SPENDER: "ScamSniffer 钓鱼地址库"},
+            address_labels={SPENDER: "Phishing Wallet"},
+        )
+    )
+    assert report.verdict.level == "critical"
+    finding = report.findings[0]
+    assert finding.rule_id == "dangerous-counterparty"
+    assert finding.severity is Severity.CRITICAL
+    assert finding.evidence["role"] == "to"
+    assert finding.evidence["label"] == "Phishing Wallet"
+    assert report.labels[SPENDER] == "Phishing Wallet"
+
+
+def test_flagged_spender_is_critical():
+    report = analyze(
+        facts(
+            calls=[approve()],
+            contracts={TOKEN: {"address": TOKEN, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            address_flags={SPENDER: "钓鱼 spender"},
+        )
+    )
+    assert report.verdict.level == "critical"
+    assert any(
+        finding.rule_id == "dangerous-counterparty" and finding.evidence["role"] == "spender"
+        for finding in report.findings
+    )
+
+
+def test_missing_intel_degrades_without_losing_the_report():
+    report = analyze(
+        facts(
+            calls=[{"target": VERIFIED, "function": "swap", "args": {}}],
+            contracts={VERIFIED: {"address": VERIFIED, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 1000.0},
+            intel_loaded=False,
+        )
+    )
+    assert report.verdict.level == "unknown"
+    assert report.meta.missing == ["address_intel"]
+    assert "无法评估" in report.verdict.summary

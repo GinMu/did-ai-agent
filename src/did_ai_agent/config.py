@@ -44,6 +44,19 @@ class Settings(BaseSettings):
     risk_chain_overrides: str = ""
     risk_http_timeout: float = 5.0
 
+    # 地址情报(危险地址 + 标签);库不存在时服务照常起,但相关规则会降级为 unknown
+    intel_enabled: bool = True
+    intel_db: str = "data/intel/intel.sqlite"
+
+    # GoPlus 恶意地址 API(官方免费)。默认关闭;打开后:
+    # - 配了 app_key/secret:走签名换 token(配额以控制台为准)
+    # - 没配:匿名调用(免 key,实测可用但限流更严,只适合验证/小流量)
+    goplus_enabled: bool = False
+    goplus_app_key: str = ""
+    goplus_app_secret: str = ""
+    goplus_ttl_seconds: int = 86400  # 查询结果缓存 24h
+    goplus_max_checks: int = 3  # 单笔交易最多查几个地址,防配额被一笔交易吃光
+
 
 @lru_cache
 def get_settings() -> Settings:

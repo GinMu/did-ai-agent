@@ -1,0 +1,197 @@
+"""GoPlus 恶意地址 API(官方标注为免费)。
+
+鉴权两步:
+
+1. `POST /api/v1/token`,body `{app_key, sign, time}`,
+   `sign = sha1(app_key + time + app_secret)`;
+2. `GET /api/v1/address_security/{address}?chain_id=N`,头 `Authorization: Bearer <token>`。
+
+**免 key 也能查**:不配 app_key/app_secret 时走匿名模式(不带 Authorization),实测可用;
+匿名模式限流更严、没有可用性承诺,只适合验证与小流量,生产建议申请 app_key。
+
+响应里每个风险项都是字符串 `"1"`/`"0"`。我们只把 `"1"` 翻成中文原因,写进 facts 的
+`address_flags`;查询结果按地址缓存(GoPlus 按次计费/限流,不能每笔交易都打)。
+
+免费额度:官方文档只写"free",没有公开每日次数;免 key 匿名调用也没有公开配额。
+查不到/超限时 `GoPlusError` 会被上层转成 `intel_missing=["goplus"]`,报告降级而不是判安全。
+"""
+
+from __future__ import annotations
+
+import hashlib
+import time
+from typing import Any
+
+import httpx
+
+from ..risk.facts import TxFacts, counterparties
+from .store import IntelStore
+
+SOURCE = "goplus"
+
+# GoPlus 的风险字段 → 人话
+RISK_FIELDS: dict[str, str] = {
+    "phishing_activities": "钓鱼活动",
+    "blacklist_doubt": "黑名单嫌疑",
+    "stealing_attack": "盗币攻击",
+    "sanctioned": "制裁名单",
+    "mixer": "混币器",
+    "money_laundering": "洗钱",
+    "financial_crime": "金融犯罪",
+    "cybercrime": "网络犯罪",
+    "darkweb_transactions": "暗网交易",
+    "blackmail_activities": "勒索",
+    "fake_kyc": "虚假 KYC",
+    "fake_token": "假代币",
+    "fake_standard_interface": "伪造标准接口",
+    "malicious_mining_activities": "恶意挖矿",
+    "gas_abuse": "Gas 滥用",
+    "honeypot_related_address": "蜜罐关联",
+    "reinit": "重入风险",
+}
+
+
+class GoPlusError(Exception):
+    """查询失败(网络、配额、返回格式、业务错误码)。"""
+
+
+def goplus_sign(app_key: str, timestamp: int, app_secret: str) -> str:
+    """官方签名:sha1(app_key + time + app_secret),time 用十进制字符串拼接。"""
+    raw = f"{app_key}{timestamp}{app_secret}"
+    return hashlib.sha1(raw.encode()).hexdigest()
+
+
+class GoPlusClient:
+    """自动管理 access_token;`client` 可注入,测试不联网。"""
+
+    def __init__(
+        self,
+        app_key: str,
+        app_secret: str,
+        base_url: str = "https://api.gopluslabs.io",
+        timeout: float = 5.0,
+        client: Any | None = None,
+        clock: Any = time.time,
+    ) -> None:
+        self._app_key = app_key
+        self._app_secret = app_secret
+        self._base_url = base_url.rstrip("/")
+        self._client = client or httpx.Client(timeout=timeout)
+        self._clock = clock
+        self._token: str | None = None
+        self._expires_at = 0.0
+        # 没配 key 就走匿名:不换 token、不带 Authorization
+        self._anonymous = not (app_key and app_secret)
+
+    @property
+    def authenticated(self) -> bool:
+        return not self._anonymous
+
+    def check(self, address: str, chain_id: int) -> list[str]:
+        """返回危险原因列表;空列表表示"这次查了,没命中"。失败抛 `GoPlusError`。"""
+        token = self._access_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            response = self._client.get(
+                f"{self._base_url}/api/v1/address_security/{address.lower()}",
+                params={"chain_id": str(chain_id)},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise GoPlusError(f"GoPlus 不可达:{exc}") from exc
+
+        payload = self._json(response, "地址查询")
+        if payload.get("code") != 1:
+            raise GoPlusError(f"GoPlus 返回 {payload.get('code')}:{payload.get('message')}")
+        result = payload.get("result") or {}
+        return [label for field, label in RISK_FIELDS.items() if str(result.get(field)) == "1"]
+
+    def _access_token(self) -> str | None:
+        if self._anonymous:
+            return None
+        now = self._clock()
+        if self._token and now < self._expires_at:
+            return self._token
+        timestamp = int(now)
+        body = {
+            "app_key": self._app_key,
+            "sign": goplus_sign(self._app_key, timestamp, self._app_secret),
+            "time": timestamp,
+        }
+        try:
+            response = self._client.post(f"{self._base_url}/api/v1/token", json=body)
+        except httpx.HTTPError as exc:
+            raise GoPlusError(f"GoPlus token 请求失败:{exc}") from exc
+
+        payload = self._json(response, "取 token")
+        if payload.get("code") != 1:
+            raise GoPlusError(f"GoPlus token 失败:{payload.get('message')}")
+        token = (payload.get("result") or {}).get("access_token")
+        if not token:
+            raise GoPlusError("GoPlus 没有返回 access_token")
+        expires_in = int((payload.get("result") or {}).get("expires_in") or 3600)
+        self._token = token
+        # 提前 60 秒过期,避免边界上拿着刚过期的 token
+        self._expires_at = now + max(60, expires_in - 60)
+        return token
+
+    @staticmethod
+    def _json(response: Any, what: str) -> dict[str, Any]:
+        if response.status_code != 200:
+            raise GoPlusError(f"GoPlus {what} 返回 HTTP {response.status_code}")
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise GoPlusError(f"GoPlus {what} 返回非 JSON") from exc
+        if not isinstance(payload, dict):
+            raise GoPlusError(f"GoPlus {what} 返回格式异常")
+        return payload
+
+
+class GoPlusIntel:
+    """把 GoPlus 查询结果合并进 facts;带本地缓存与每笔交易调用上限。"""
+
+    @property
+    def authenticated(self) -> bool:
+        return self._client.authenticated
+
+    def __init__(
+        self,
+        store: IntelStore,
+        client: GoPlusClient,
+        ttl_seconds: int = 86400,
+        max_checks: int = 3,
+    ) -> None:
+        self._store = store
+        self._client = client
+        self._ttl = ttl_seconds
+        self._max_checks = max(0, max_checks)
+
+    def enrich(self, facts: TxFacts) -> TxFacts:
+        flags = dict(facts.address_flags)
+        missing = list(facts.intel_missing)
+        if not self._store.available:
+            return facts
+
+        checked = 0
+        for address, _role in counterparties(facts):
+            if address in flags:
+                continue
+            reasons, fresh = self._store.get_remote_check(address, facts.chain_id, SOURCE)
+            if not fresh:
+                if checked >= self._max_checks:
+                    if SOURCE not in missing:
+                        missing.append(SOURCE)
+                    continue
+                try:
+                    reasons = self._client.check(address, facts.chain_id)
+                except GoPlusError:
+                    if SOURCE not in missing:
+                        missing.append(SOURCE)
+                    continue
+                checked += 1
+                self._store.put_remote_check(address, facts.chain_id, SOURCE, reasons, self._ttl)
+            if reasons:
+                flags[address] = "GoPlus 标记:" + "、".join(reasons)
+
+        return facts.model_copy(update={"address_flags": flags, "intel_missing": missing})

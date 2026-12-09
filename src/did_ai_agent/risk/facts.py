@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -55,3 +56,43 @@ class TxFacts(BaseModel):
     simulation: SimulationReport | None = None
     # 取证工具版本,原样进报告的 meta.tool_versions
     tool_versions: dict[str, str] = Field(default_factory=dict)
+
+    # 地址情报(由 IntelStore 在 analyze 之前填充)
+    # 地址 → 命中原因(危险地址)
+    address_flags: dict[str, str] = Field(default_factory=dict)
+    # 地址 → 人类可读标签(CEX/协议/代币名)
+    address_labels: dict[str, str] = Field(default_factory=dict)
+    # False 表示本地情报库不可用:此时"没命中"不能当作"安全",规则会降级
+    intel_loaded: bool = True
+    # 哪些情报来源这次没查成(本地库/GoPlus…),进报告的 meta.missing
+    intel_missing: list[str] = Field(default_factory=list)
+
+
+_ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def counterparties(facts: TxFacts) -> list[tuple[str, str]]:
+    """交易涉及哪些地址、各自是什么角色(to / target / spender / recipient / operator)。
+
+    去重后保持首次出现的顺序,规则与情报查询共用同一份定义。
+    """
+    pairs: list[tuple[str, str]] = []
+    if facts.to:
+        pairs.append((facts.to.lower(), "to"))
+    for call in facts.calls:
+        pairs.append((call.target.lower(), "target"))
+        for key, role in (
+            ("spender", "spender"),
+            ("to", "recipient"),
+            ("operator", "operator"),
+        ):
+            value = call.args.get(key)
+            if isinstance(value, str) and _ADDRESS.match(value):
+                pairs.append((value.lower(), role))
+    seen: set[str] = set()
+    unique: list[tuple[str, str]] = []
+    for address, role in pairs:
+        if address not in seen:
+            seen.add(address)
+            unique.append((address, role))
+    return unique

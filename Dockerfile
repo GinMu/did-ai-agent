@@ -20,11 +20,12 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY src ./src
 COPY knowledge ./knowledge
 COPY fixtures ./fixtures
+COPY scripts ./scripts
 RUN uv sync --frozen --no-dev
 
 # 非 root 运行;data/logs 归 app 所有,命名卷会继承这个属主
 RUN useradd --create-home --uid 10001 app \
-    && mkdir -p /app/data /app/logs \
+    && mkdir -p /app/data /app/data/intel /app/logs \
     && chown -R app:app /app
 USER app
 

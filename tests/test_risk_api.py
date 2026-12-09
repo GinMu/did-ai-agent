@@ -7,6 +7,8 @@ from fastapi.testclient import TestClient
 
 from did_ai_agent.app import app, build_runtime
 from did_ai_agent.config import Settings
+from did_ai_agent.intel import IntelStore
+from did_ai_agent.intel.store import Flag, Label
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "risk"
@@ -26,9 +28,12 @@ def _runtime(**overrides):
 
 
 @pytest.fixture
-def rt():
+def rt(tmp_path):
+    # 建一个空的可用情报库:否则所有报告都会因缺 address_intel 降级
+    db_path = tmp_path / "intel.sqlite"
+    IntelStore.open(db_path, create=True).close()
     previous = app.state.runtime
-    app.state.runtime = _runtime()
+    app.state.runtime = _runtime(intel_db=str(db_path))
     try:
         yield app.state.runtime
     finally:
@@ -76,6 +81,37 @@ def test_bad_hash_returns_400(rt):
 
 def test_chain_mismatch_returns_404(rt):
     assert _analyze("0xapprove01", chain_id=5).status_code == 404
+
+
+def test_flagged_counterparty_turns_a_clean_swap_into_critical(tmp_path):
+    router = "0x4444444444444444444444444444444444444444"
+    db_path = tmp_path / "intel.sqlite"
+    db = IntelStore.open(db_path, create=True)
+    db.sync_source(
+        "test",
+        [Flag(router, 1, "ScamSniffer 钓鱼地址库", "test")],
+        [Label(router, 1, "Phishing Router", None, "test")],
+    )
+    db.close()
+
+    previous = app.state.runtime
+    app.state.runtime = _runtime(intel_db=str(db_path))
+    try:
+        body = _analyze("0xswap01").json()
+    finally:
+        app.state.runtime = previous
+
+    assert body["verdict"]["level"] == "critical"
+    assert body["findings"][0]["rule_id"] == "dangerous-counterparty"
+    assert body["findings"][0]["evidence"]["label"] == "Phishing Router"
+    assert body["labels"][router] == "Phishing Router"
+
+
+def test_intel_endpoint_reports_store_state(rt):
+    body = client.get("/risk/intel").json()
+    assert body["available"] is True
+    assert body["flags"] == 0
+    assert body["labels"] == 0
 
 
 def test_unavailable_source_returns_503():

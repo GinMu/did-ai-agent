@@ -117,6 +117,8 @@ class RiskReport(BaseModel):
     verdict: Verdict
     findings: list[Finding] = Field(default_factory=list)
     simulation: SimulationReport | None = None
+    # 交易涉及地址的人类可读标签(来自 eth-labels 等情报)
+    labels: dict[str, str] = Field(default_factory=dict)
     meta: ReportMeta
 
 

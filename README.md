@@ -173,6 +173,7 @@ data: {"type":"done"}
 - `GET /healthz` → 版本、planner 类型、工具数、checkpointer、当前会话数
 - `GET /metrics` → Prometheus 文本:每轮成功率、轮次/模型/工具耗时直方图、token 用量、护栏命中、错误分类
 - `GET /risk/chains` → 当前启用的链与元数据可用性
+- `GET /risk/intel` → 地址情报库状态(条数、来源、上次同步)
 - `POST /risk/analyze` → 已上链交易的风险报告(见下一节)
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
@@ -206,6 +207,41 @@ data: {"type":"done"}
 BSC/Polygon 等要拿到验证状态,用 `DID_AI_RISK_CHAIN_OVERRIDES` 指向你自己的 Blockscout
 或代理;否则"未验证合约"类规则会显式缺数据,而不是误判。
 
+### 地址情报(危险地址 + 标签)
+
+本地 SQLite 存两类数据:命中**危险地址库** → `critical`;地址**标签**(CEX/协议/代币)只用于展示。
+
+```sh
+uv run python scripts/update_intel.py        # 首次全量,之后按 ETag 增量
+curl -s localhost:8099/risk/intel | jq       # 库状态与上次同步时间
+```
+
+| 来源 | 内容 | 说明 |
+| --- | --- | --- |
+| ScamSniffer `blacklist/address.json` | 2530 个钓鱼地址 | **该仓库地址库自 2024-02 停更**,只作历史黑名单;域名库(35 万+)不进交易分析 |
+| eth-labels `data/json/accounts.json` | 约 11 万条地址标签 | MIT;标签进报告的 `labels` 与证据 |
+
+增量更新靠条件请求(ETag):`304` 直接跳过;`200` 时按 `(address, chain_id)` 做行级 diff,
+只写新增/删除/变化。库不存在时服务照常启动,但"危险地址"规则会因缺 `address_intel`
+降级为 `unknown` —— **没查过不等于安全**。数据许可:ScamSniffer 为 GPL-3.0、
+eth-labels 为 MIT,这里只在本机消费、不转售。
+
+**GoPlus(可选,默认关闭)**:本地库没命中的对手方,按地址查
+[GoPlus 恶意地址 API](https://docs.gopluslabs.io/reference/addresscontractusingget_1);
+签名方式 `sha1(app_key + time + app_secret)` 换 Bearer token。结果按地址缓存 24 小时,
+单笔交易最多查 `DID_AI_GOPLUS_MAX_CHECKS`(默认 3)个地址,避免配额被一笔交易吃光。
+官方文档把该接口标注为 **free**,但未公开每日次数。**不配 key 也能匿名调用**(不带
+`Authorization`),实测可用、限流更严,适合验证;生产建议申请 app_key 走签名换 token。
+查询失败时报告会带 `missing: ["goplus"]` 并降级,不会判成安全。`GET /risk/intel` 会显示
+当前是 `anonymous` 还是 `authenticated`。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DID_AI_GOPLUS_ENABLED` | `false` | 打开后:有 key 走签名,没 key 走匿名 |
+| `DID_AI_GOPLUS_APP_KEY` / `_APP_SECRET` | 空 | 在 GoPlus 控制台申请 |
+| `DID_AI_GOPLUS_TTL_SECONDS` | `86400` | 地址查询结果缓存时间 |
+| `DID_AI_GOPLUS_MAX_CHECKS` | `3` | 单笔交易最多查几个地址 |
+
 ```sh
 curl -s -X POST localhost:8099/risk/analyze \
   -H 'content-type: application/json' \
@@ -218,6 +254,7 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `verdict.score` | 0–100,只用于排序,不是概率 |
 | `findings[]` | 每条带 `evidence`、`source`、`remediation`,可自行复核 |
 | `simulation` | 模拟后的资产变化;没有就是 `null` |
+| `labels` | 交易涉及地址的人类可读标签(eth-labels) |
 | `meta` | `rulesVersion`、`toolVersions`、`evaluatedAt`、`missing` |
 
 数据缺失时 `level=unknown`,**不会降级成 low** —— 这是产品底线。外部取证拿不到(超时、限流、
@@ -230,8 +267,8 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `0xswap01` | 正常 swap | `info` |
 | `0xreceipt01` | 缺交易模拟 | `unknown` |
 
-P0 三条规则:无限授权给未验证合约 / 与未验证合约交互 / 资产净流出 > 80%;
-规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
+内置四条规则:危险对手方(钓鱼地址库)/ 无限授权给未验证合约 / 与未验证合约交互 /
+资产净流出 > 80%;规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

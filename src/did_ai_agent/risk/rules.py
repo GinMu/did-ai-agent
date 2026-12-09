@@ -12,10 +12,10 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .facts import TxFacts
+from .facts import TxFacts, counterparties
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.0.0"
+RULES_VERSION = "1.1.0"
 
 # uint256 上限:approve 常见写法是 2**256-1
 MAX_UINT256 = 2**256 - 1
@@ -54,6 +54,34 @@ def _approval_amount(args: dict[str, Any]) -> Any:
         if key in args:
             return args[key]
     return None
+
+
+def _dangerous_counterparty(facts: TxFacts) -> RuleResult:
+    """对手方命中危险地址库:交易对手方本身有问题,优先级最高。"""
+    missing = list(facts.intel_missing)
+    if not facts.intel_loaded and "address_intel" not in missing:
+        missing.append("address_intel")
+    findings: list[Finding] = []
+    for address, role in counterparties(facts):
+        reason = facts.address_flags.get(address)
+        if not reason:
+            continue
+        findings.append(
+            Finding(
+                rule_id="dangerous-counterparty",
+                severity=Severity.CRITICAL,
+                title="与已知危险地址交互",
+                evidence={
+                    "address": address,
+                    "role": role,
+                    "reason": reason,
+                    "label": facts.address_labels.get(address),
+                },
+                source="intel",
+                remediation="立即停止操作;若已经授权,尽快在钱包里撤销该授权",
+            )
+        )
+    return RuleResult(findings, missing)
 
 
 def _unlimited_approval(facts: TxFacts) -> RuleResult:
@@ -173,6 +201,7 @@ class Rule:
 
 # 顺序固定:报告里的 findings 排序与之一致,保证可复现
 RULES: tuple[Rule, ...] = (
+    Rule(id="dangerous-counterparty", run=_dangerous_counterparty),
     Rule(id="unlimited-approval-unverified", run=_unlimited_approval),
     Rule(id="unverified-contract", run=_unverified_contract),
     Rule(id="asset-net-outflow", run=_net_outflow),
