@@ -55,4 +55,10 @@ echo "resume: ${resume}"
 printf '%s' "$resume" | grep -q '"type":"done"' || fail "resume did not finish"
 printf '%s' "$resume" | grep -q '"type":"text"' || fail "resume produced no answer text"
 
+risk=$(curl -fsS -X POST "${base}/risk/analyze" \
+    -H 'content-type: application/json' \
+    -d '{"tx_hash":"0xapprove01"}')
+echo "risk: ${risk}"
+printf '%s' "$risk" | grep -q '"level":"high"' || fail "risk analysis did not flag the demo approval"
+
 echo "smoke ok"

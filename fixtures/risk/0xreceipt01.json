@@ -1,0 +1,33 @@
+{
+  "tx_hash": "0xreceipt01",
+  "chain_id": 1,
+  "status": "success",
+  "sender": "0x3333333333333333333333333333333333333333",
+  "to": "0x4444444444444444444444444444444444444444",
+  "value_wei": "0",
+  "calls": [
+    {
+      "target": "0x4444444444444444444444444444444444444444",
+      "selector": "0x38ed1739",
+      "function": "swapExactTokensForTokens",
+      "args": {
+        "amountIn": "100000000",
+        "path": [
+          "USDC",
+          "WETH"
+        ]
+      }
+    }
+  ],
+  "contracts": {
+    "0x4444444444444444444444444444444444444444": {
+      "address": "0x4444444444444444444444444444444444444444",
+      "name": "UniswapV2Router02",
+      "verified": true
+    }
+  },
+  "simulation": null,
+  "tool_versions": {
+    "fixture": "1"
+  }
+}

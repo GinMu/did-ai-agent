@@ -46,6 +46,20 @@ from .metrics import Metrics
 from .planner import Planner, build_planner
 from .policy import PolicyError, RateLimiter
 from .protocol import ChatRequest, Event, ResumeRequest
+from .risk import (
+    AnalyzeRequest,
+    FactSource,
+    FactSourceError,
+    SourceUnavailable,
+    TxNotFound,
+    UnsupportedChain,
+    build_fact_source,
+)
+from .risk import (
+    analyze as analyze_transaction,
+)
+from .risk.chains import ChainConfig, build_chains
+from .risk.chains import describe as describe_chains
 from .sessions import InFlight, ResumeLedger, SessionStatus, SessionStore
 from .tools.registry import TOOLS
 
@@ -66,6 +80,8 @@ class Runtime:
     sessions: SessionStore
     ledger: ResumeLedger
     inflight: InFlight
+    fact_source: FactSource
+    chains: dict[int, ChainConfig]
     metrics: Metrics
     # request_id → 钱包开始处理的时间,用于工具侧耗时(monotonic 秒)
     pending_since: dict[str, float]
@@ -88,6 +104,7 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
     """按配置装配一份运行时(测试会用它造隔离的实例)。"""
     resolved = settings or get_settings()
     chosen = planner or build_planner(resolved)
+    chains = build_chains(resolved)
     metrics = Metrics()
     graph = build_graph(
         chosen,
@@ -107,6 +124,8 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         sessions=SessionStore(resolved.session_ttl_seconds, resolved.session_max_count),
         ledger=ResumeLedger(resolved.audit_size),
         inflight=InFlight(),
+        fact_source=build_fact_source(resolved, chains),
+        chains=chains,
         metrics=metrics,
         pending_since={},
     )
@@ -346,8 +365,42 @@ def healthz() -> dict[str, Any]:
         "model": rt.settings.model or None,
         "checkpointer": type(getattr(rt.graph, "checkpointer", None)).__name__,
         "sessions": len(rt.sessions),
+        "riskSource": rt.settings.risk_source,
         "logFile": str(LOG_FILE),
     }
+
+
+@app.get("/risk/chains")
+def risk_chains() -> dict[str, Any]:
+    """当前启用并可用于分析的链。`has_metadata=false` 表示拿不到验证状态,报告会降级。"""
+    return {"chains": describe_chains(_rt().chains)}
+
+
+@app.post("/risk/analyze", response_model=None)
+def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
+    """分析一笔**已上链**交易:取证 → 规则 → 报告(不含叙述,叙述交给 agent)。
+
+    数据缺失时报告 verdict 是 `unknown`,不是 `low` —— 这是产品底线。
+    """
+    rt = _rt()
+    try:
+        facts = rt.fact_source.fetch(req.tx_hash, req.chain_id)
+    except TxNotFound as exc:
+        rt.metrics.inc("agent_errors_total", code="tx_not_found")
+        return _error(404, "tx_not_found", str(exc))
+    except SourceUnavailable as exc:
+        rt.metrics.inc("agent_errors_total", code="source_unavailable")
+        return _error(503, "source_unavailable", str(exc))
+    except UnsupportedChain as exc:
+        rt.metrics.inc("agent_errors_total", code="unsupported_chain")
+        return _error(400, "unsupported_chain", str(exc))
+    except FactSourceError as exc:
+        rt.metrics.inc("agent_errors_total", code="invalid_tx_hash")
+        return _error(400, "invalid_tx_hash", str(exc))
+
+    report = analyze_transaction(facts)
+    rt.metrics.inc("agent_risk_analysis_total", verdict=report.verdict.level.value)
+    return JSONResponse(report.model_dump(mode="json"))
 
 
 @app.get("/metrics")

@@ -1,0 +1,51 @@
+{
+  "tx_hash": "0xswap01",
+  "chain_id": 1,
+  "status": "success",
+  "sender": "0x3333333333333333333333333333333333333333",
+  "to": "0x4444444444444444444444444444444444444444",
+  "value_wei": "0",
+  "calls": [
+    {
+      "target": "0x4444444444444444444444444444444444444444",
+      "selector": "0x38ed1739",
+      "function": "swapExactTokensForTokens",
+      "args": {
+        "amountIn": "250000000",
+        "path": [
+          "USDC",
+          "WETH"
+        ]
+      }
+    }
+  ],
+  "contracts": {
+    "0x4444444444444444444444444444444444444444": {
+      "address": "0x4444444444444444444444444444444444444444",
+      "name": "UniswapV2Router02",
+      "verified": true
+    }
+  },
+  "simulation": {
+    "succeeded": true,
+    "asset_changes": [
+      {
+        "symbol": "USDC",
+        "address": "0x1111111111111111111111111111111111111111",
+        "delta": "-250.00",
+        "usd_value": -250.0
+      },
+      {
+        "symbol": "WETH",
+        "address": "0x5555555555555555555555555555555555555555",
+        "delta": "0.08",
+        "usd_value": 248.0
+      }
+    ],
+    "portfolio_value_usd": 5000.0,
+    "notes": []
+  },
+  "tool_versions": {
+    "fixture": "1"
+  }
+}

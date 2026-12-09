@@ -35,6 +35,15 @@ class Settings(BaseSettings):
     checkpoint_backend: str = "sqlite"
     checkpoint_path: str = "data/checkpoints.sqlite"
 
+    # B 线:交易风险分析的取证来源。现在只有 fixture;接 RPC 后加 rpc。
+    risk_source: str = "fixture"  # fixture | rpc
+    risk_fixtures: str = "fixtures/risk"
+    # 启用的链(逗号分隔);链的 RPC/元数据默认值见 risk/chains.py
+    risk_chains: str = "1"
+    # 覆盖或新增链:{"56": {"rpc_url": "...", "metadata_url": "..."}}
+    risk_chain_overrides: str = ""
+    risk_http_timeout: float = 5.0
+
 
 @lru_cache
 def get_settings() -> Settings:

@@ -19,6 +19,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 
 COPY src ./src
 COPY knowledge ./knowledge
+COPY fixtures ./fixtures
 RUN uv sync --frozen --no-dev
 
 # 非 root 运行;data/logs 归 app 所有,命名卷会继承这个属主

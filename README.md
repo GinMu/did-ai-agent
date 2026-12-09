@@ -38,7 +38,7 @@ sh scripts/smoke_container.sh did-ai-agent:ci 8099
 ```
 
 脚本会起容器、等 `/healthz`、发一次 `/chat` 拿到 `tool_request`、再 `/resume` 一次,
-任何一步不对就以非零退出并打印容器日志。
+最后用 `0xapprove01` 调一次 `/risk/analyze` 确认能判成 `high`;任何一步不对就以非零退出并打印容器日志。
 
 ## 接真实模型(DeepSeek)
 
@@ -172,10 +172,66 @@ data: {"type":"done"}
 
 - `GET /healthz` → 版本、planner 类型、工具数、checkpointer、当前会话数
 - `GET /metrics` → Prometheus 文本:每轮成功率、轮次/模型/工具耗时直方图、token 用量、护栏命中、错误分类
+- `GET /risk/chains` → 当前启用的链与元数据可用性
+- `POST /risk/analyze` → 已上链交易的风险报告(见下一节)
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
 每个 SSE 事件都带 `trace_id`(等于本轮的 `turn_id`):`/chat` → `tool_request` → `/resume`
 的事件与日志可以用它串起来。
+
+## 交易风险分析(B 线)
+
+`POST /risk/analyze` 分析一笔**已上链**交易:取证 → 确定性规则 → 报告。规则与报告契约
+不随数据源变化;取证有两种来源,默认离线:
+
+| `DID_AI_RISK_SOURCE` | 取证 | 说明 |
+| --- | --- | --- |
+| `fixture`(默认) | `fixtures/risk/` 合成样例 | 离线、可回归,CI 与容器冒烟用 |
+| `rpc` | 公共 JSON-RPC + Blockscout | 多链只读,无需 key,有限流 |
+
+`rpc` 模式只做三件只读的事:`eth_getTransactionByHash` / `eth_getTransactionReceipt`、
+内置选择器解码 calldata(approve/transfer/transferFrom/…)与 `eth_getCode` 区分 EOA/合约,
+合约再向 Blockscout 要验证状态与名字。**交易模拟还没接**,所以净流出规则会显式降级,
+真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
+
+链由 `DID_AI_RISK_CHAINS` 控制(逗号分隔,默认 `1`),RPC 与元数据默认值在
+[`risk/chains.py`](src/did_ai_agent/risk/chains.py);`GET /risk/chains` 返回当前启用的链
+以及 `has_metadata`(拿不到验证状态时报告会降级)。已内置:
+
+| chain_id | 链 | 元数据 |
+| --- | --- | --- |
+| 1 | Ethereum | Blockscout |
+| 56 / 137 / 42161 / 10 / 8453 / 43114 / 100 / 534352 / 59144 | BSC / Polygon / Arbitrum / Optimism / Base / Avalanche / Gnosis / Scroll / Linea | 未配置(可覆盖) |
+
+BSC/Polygon 等要拿到验证状态,用 `DID_AI_RISK_CHAIN_OVERRIDES` 指向你自己的 Blockscout
+或代理;否则"未验证合约"类规则会显式缺数据,而不是误判。
+
+```sh
+curl -s -X POST localhost:8099/risk/analyze \
+  -H 'content-type: application/json' \
+  -d '{"tx_hash": "0xapprove01"}' | jq
+```
+
+| 字段 | 说明 |
+| --- | --- |
+| `verdict.level` | `critical` / `high` / `medium` / `low` / `info` / **`unknown`** |
+| `verdict.score` | 0–100,只用于排序,不是概率 |
+| `findings[]` | 每条带 `evidence`、`source`、`remediation`,可自行复核 |
+| `simulation` | 模拟后的资产变化;没有就是 `null` |
+| `meta` | `rulesVersion`、`toolVersions`、`evaluatedAt`、`missing` |
+
+数据缺失时 `level=unknown`,**不会降级成 low** —— 这是产品底线。外部取证拿不到(超时、限流、
+合约没被索引)同样只会降级,不会变成"没风险"。样例:
+
+| tx_hash | 场景 | 结论 |
+| --- | --- | --- |
+| `0xapprove01` | 无限额度授权给未验证合约 | `high` |
+| `0xdrain01` | 模拟净流出 92% | `high` |
+| `0xswap01` | 正常 swap | `info` |
+| `0xreceipt01` | 缺交易模拟 | `unknown` |
+
+P0 三条规则:无限授权给未验证合约 / 与未验证合约交互 / 资产净流出 > 80%;
+规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

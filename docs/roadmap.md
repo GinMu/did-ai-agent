@@ -22,7 +22,7 @@
 | W9 | 成本预算与降级 | 暂缓 | 每会话 token 上限,超限降级而不是烧穿 |
 | W10 | 产品主线落地 | P2 | A(DID 助手)或 B(交易风险),选一条做深 |
 
-W1–W4(P0)、W5、W6 已完成;W7、W8、W9 本轮排除;W10 等你拍板主线。
+W1–W4(P0)、W5、W6 已完成;W7、W8、W9 本轮排除;**W10 已定为 B 线(交易风险)**。
 
 > 被排除的三项不是不重要,而是这一轮不排期:W7(工具结果信封)在接外部数据源之前风险可控;
 > W8(钱包联调契约)要等钱包侧一起定;W9(成本预算)依赖 W6 的 token 计量,先把 W6 做完
@@ -210,6 +210,22 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 每会话 token 上限 + 超限降级;摘要类调用换小模型(文档里已论证过这是收益最大、风险最低的路由)。
 
 ## 5. P2:按选定的主线分叉
+
+主线已定为 **B(交易风险)**。第一个离线切片已落地:
+
+| 已完成 | 位置 |
+| --- | --- |
+| 报告契约(verdict/findings/evidence/simulation/meta) | `src/did_ai_agent/risk/schema.py` |
+| 3 条 P0 规则 + `RULES_VERSION` | `src/did_ai_agent/risk/rules.py` |
+| 聚合与降级(`unknown`) | `src/did_ai_agent/risk/engine.py` |
+| fixture 取证 + 4 个样例 | `src/did_ai_agent/risk/source.py`、`fixtures/risk/` |
+| 公共端点取证(RPC + Blockscout + 内置 ABI) | `src/did_ai_agent/risk/rpc.py`、`risk/abi.py` |
+| 多链注册表(chain_id → RPC/元数据,可覆盖) | `src/did_ai_agent/risk/chains.py`、`GET /risk/chains` |
+| `POST /risk/analyze` | `src/did_ai_agent/app.py` |
+
+下一步:交易模拟(Tenderly 或自建 fork)→ 完整 ABI/4byte 解码 → 情报库;
+BSC/Polygon 的元数据源(Blockscout/代理)接上之前,这些链的"未验证合约"规则只会降级。把外部字段喂给
+模型之前要先解冻 W7(不可信字段的信封与白名单);模拟供应商的选型见业务文档 B2。
 
 | 能力 | A 线(DID 助手) | B 线(交易风险) |
 | --- | --- | --- |
