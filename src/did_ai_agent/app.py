@@ -404,15 +404,40 @@ def risk_intel() -> dict[str, Any]:
     return stats
 
 
+@app.get("/risk/intel/lookup")
+def intel_lookup(address: str, chain_id: int = 1) -> dict[str, Any]:
+    """查一个地址在本地情报库里的状态(调试/命令行用):是否命中、原因、来源、标签。"""
+    rt = _rt()
+    hit = rt.intel.flag(address, chain_id)
+    label = rt.intel.label(address, chain_id)
+    return {
+        "address": address.lower(),
+        "chain_id": chain_id,
+        "flagged": hit is not None,
+        "reason": hit.reason if hit else None,
+        "source": hit.source if hit else None,
+        "label": label.name if label else None,
+    }
+
+
 @app.post("/risk/analyze", response_model=None)
 def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
-    """分析一笔**已上链**交易:取证 → 规则 → 报告(不含叙述,叙述交给 agent)。
+    """分析一笔交易(已上链 `tx_hash` 或待签 `unsigned_tx`):取证 → 规则 → 报告。
 
     数据缺失时报告 verdict 是 `unknown`,不是 `low` —— 这是产品底线。
+    待签交易没有回执/日志,只能看 calldata 与当前链上状态,因此需要 rpc 数据源。
     """
     rt = _rt()
     try:
-        facts = rt.fact_source.fetch(req.tx_hash, req.chain_id)
+        if req.unsigned_tx is not None:
+            handler = getattr(rt.fact_source, "fetch_unsigned", None)
+            if handler is None:
+                return _error(
+                    400, "unsigned_requires_rpc", "unsigned_tx 需要 rpc 数据源(不能是 fixture)"
+                )
+            facts = handler(req.chain_id, req.unsigned_tx)
+        else:
+            facts = rt.fact_source.fetch(str(req.tx_hash), req.chain_id)
     except TxNotFound as exc:
         rt.metrics.inc("agent_errors_total", code="tx_not_found")
         return _error(404, "tx_not_found", str(exc))

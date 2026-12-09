@@ -1,0 +1,38 @@
+# 本地 Docker Desktop 一键起:
+#   docker compose up --build -d
+#   BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh all
+#
+# 默认离线演示(fixture + 假模型);想测 unsignedTx 或真实链上交易:
+#   DID_AI_RISK_SOURCE=rpc docker compose up -d
+services:
+  agent:
+    build: .
+    image: did-ai-agent:local
+    ports:
+      - "${PORT:-8099}:8099"
+    environment:
+      # 演示用假模型:风险分析不需要 LLM
+      DID_AI_PLANNER: fake
+      DID_AI_MODEL: ""
+      DID_AI_CHECKPOINT_BACKEND: sqlite
+      DID_AI_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
+      DID_AI_INTEL_DB: /app/data/intel/intel.sqlite
+      # fixture = 离线样例;rpc = 公共端点(测 unsignedTx/真实交易)
+      DID_AI_RISK_SOURCE: ${DID_AI_RISK_SOURCE:-fixture}
+      DID_AI_RISK_CHAINS: ${DID_AI_RISK_CHAINS:-1}
+      DID_AI_GOPLUS_ENABLED: ${DID_AI_GOPLUS_ENABLED:-false}
+    volumes:
+      - did-ai-data:/app/data
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - import urllib.request; urllib.request.urlopen('http://127.0.0.1:8099/healthz', timeout=2)
+      interval: 30s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  did-ai-data:

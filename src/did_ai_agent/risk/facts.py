@@ -75,9 +75,10 @@ class TxFacts(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tx_hash: str
+    # unsignedTx 没有 hash
+    tx_hash: str | None = None
     chain_id: int
-    status: Literal["success", "failed"] = "success"
+    status: Literal["success", "failed", "unsigned"] = "success"
     sender: str
     to: str | None = None
     value_wei: str = "0"

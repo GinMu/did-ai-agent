@@ -33,6 +33,7 @@ from .facts import (
     approval_amount,
     approval_spender,
 )
+from .schema import UnsignedTx
 from .source import SourceUnavailable, TxNotFound
 
 # keccak("Approval(address,address,uint256)")
@@ -46,6 +47,14 @@ _MAX_ABI_IMPLEMENTATIONS = 3
 
 def _host(url: str) -> str:
     return url.split("//")[-1].split("/")[0]
+
+
+def _wei(value: Any) -> str:
+    text = str(value or "0x0")
+    try:
+        return str(int(text, 0))
+    except ValueError:
+        return "0"
 
 
 class RpcSource:
@@ -76,8 +85,48 @@ class RpcSource:
         if not receipt:
             raise TxNotFound(f"交易 {tx_hash} 还没有回执(可能仍在打包)")
 
-        sender = str(tx.get("from", "")).lower()
-        to = (tx.get("to") or "").lower() or None
+        status = "success"
+        raw_status = receipt.get("status")
+        if raw_status is not None and int(raw_status, 16) != 1:
+            status = "failed"
+
+        return self._facts_from(
+            chain,
+            sender=str(tx.get("from", "")).lower(),
+            to=(tx.get("to") or "").lower() or None,
+            data=tx.get("input"),
+            value_wei=_wei(tx.get("value")),
+            receipt=receipt,
+            status=status,
+            tx_hash=tx_hash.lower(),
+        )
+
+    def fetch_unsigned(self, chain_id: int, tx: UnsignedTx) -> TxFacts:
+        """待签交易:没有回执/日志,只能看 calldata + 当前链上状态。"""
+        chain = get_chain(self._chains, chain_id)
+        return self._facts_from(
+            chain,
+            sender=tx.from_address.lower(),
+            to=tx.to.lower() if tx.to else None,
+            data=tx.data,
+            value_wei=_wei(tx.value),
+            receipt=None,
+            status="unsigned",
+            tx_hash=None,
+        )
+
+    def _facts_from(
+        self,
+        chain: ChainConfig,
+        *,
+        sender: str,
+        to: str | None,
+        data: str | None,
+        value_wei: str,
+        receipt: dict[str, Any] | None,
+        status: str,
+        tx_hash: str | None,
+    ) -> TxFacts:
         calls: list[DecodedCall] = []
         contracts: dict[str, ContractInfo] = {}
         approvals: list[ApprovalFact] = []
@@ -85,7 +134,7 @@ class RpcSource:
 
         if to:
             abi = self._abi_for(chain, to)
-            selector, function, args = self._decode(tx.get("input"), abi)
+            selector, function, args = self._decode(data, abi)
             calls.append(DecodedCall(target=to, selector=selector, function=function, args=args))
             contracts[to] = self._contract_info(chain, to)
             approval = self._approval_from_call(to, sender, function, args)
@@ -95,8 +144,10 @@ class RpcSource:
             if operator is not None:
                 operator_approvals.append(operator)
 
-        approvals.extend(self._approvals_from_logs(receipt, sender))
-        operator_approvals.extend(self._operator_approvals_from_logs(receipt, sender))
+        if receipt is not None:
+            approvals.extend(self._approvals_from_logs(receipt, sender))
+            operator_approvals.extend(self._operator_approvals_from_logs(receipt, sender))
+
         approvals = self._dedupe_approvals(approvals)
         operator_approvals = self._dedupe_operators(operator_approvals)
         for approval in approvals:
@@ -112,18 +163,13 @@ class RpcSource:
                 chain, operator_approval.operator
             )
 
-        status = "success"
-        raw_status = receipt.get("status")
-        if raw_status is not None and int(raw_status, 16) != 1:
-            status = "failed"
-
         return TxFacts(
-            tx_hash=tx_hash.lower(),
+            tx_hash=tx_hash,
             chain_id=chain.chain_id,
             status=status,
             sender=sender,
             to=to,
-            value_wei=str(int(tx.get("value") or "0x0", 16)),
+            value_wei=value_wei,
             calls=calls,
             contracts=contracts,
             approvals=approvals,

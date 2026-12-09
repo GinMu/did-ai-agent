@@ -19,6 +19,7 @@ from .schema import (
     RiskReport,
     Severity,
     SimulationReport,
+    UnsignedTx,
     Verdict,
     VerdictLevel,
 )
@@ -47,6 +48,7 @@ __all__ = [
     "Severity",
     "SimulationReport",
     "SourceUnavailable",
+    "UnsignedTx",
     "TxFacts",
     "TxNotFound",
     "UnsupportedChain",

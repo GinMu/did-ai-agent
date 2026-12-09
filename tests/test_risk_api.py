@@ -173,3 +173,26 @@ def test_sanctions_list_hit_uses_sanctioned_rule(tmp_path):
     finding = body["findings"][0]
     assert finding["rule_id"] == "sanctioned-address"
     assert finding["evidence"]["list"] == "ofac-sanctions"
+
+
+def test_intel_lookup_reports_flag_and_label(tmp_path):
+    router = "0x4444444444444444444444444444444444444444"
+    db_path = tmp_path / "intel.sqlite"
+    db = IntelStore.open(db_path, create=True)
+    db.sync_source(
+        "ofac-sanctions",
+        [Flag(router, 0, "OFAC 制裁名单", "ofac-sanctions")],
+        [Label(router, 1, "Sanctioned Router", None, "test")],
+    )
+    db.close()
+
+    previous = app.state.runtime
+    app.state.runtime = _runtime(intel_db=str(db_path))
+    try:
+        body = client.get("/risk/intel/lookup", params={"address": router}).json()
+    finally:
+        app.state.runtime = previous
+
+    assert body["flagged"] is True
+    assert body["source"] == "ofac-sanctions"
+    assert body["label"] == "Sanctioned Router"

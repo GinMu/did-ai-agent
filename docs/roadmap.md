@@ -226,6 +226,8 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 | 完整 ABI/4byte 解码 + Approval 日志 + 额度查询 | `risk/abi.py`、`risk/rpc.py`、`risk/rules.py` |
 | `setApprovalForAll` / permit(含 DAI allowed)识别 | `risk/rpc.py`、`risk/rules.py` |
 | 制裁地址(OFAC SDN + Chainalysis 索引)与独立规则 | `intel/update.py`、`risk/rules.py` |
+| 待签交易(unsignedTx)分析 | `risk/schema.py`、`risk/rpc.py`、`POST /risk/analyze` |
+| 本地 compose 部署 + 命令行测试脚本 | `compose.yaml`、`scripts/risk_cli.sh` |
 | `POST /risk/analyze` | `src/did_ai_agent/app.py` |
 
 下一步:交易模拟(Tenderly 或自建 fork)→ SlowMist 深查 / 更多仍在更新的地址情报;

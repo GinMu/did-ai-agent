@@ -23,7 +23,14 @@ curl -s localhost:8099/healthz | jq
 默认用**确定性假模型**(`DID_AI_PLANNER=fake`),离线可跑、可测试。
 会话默认落 SQLite(`data/checkpoints.sqlite`),所以进程重启后没跑完的对话还能 `/resume`。
 
-容器里跑(镜像以非 root 运行,所以用**命名卷**存会话;bind mount 需要先对齐 uid 10001):
+容器里跑(Docker Desktop,推荐用 compose;镜像以非 root 运行,命名卷存会话):
+
+```sh
+docker compose up --build -d
+sh scripts/risk_cli.sh all          # 健康检查、链、情报、4 个样例、unsigned、错误路径
+```
+
+等价的手动方式:
 
 ```sh
 docker build -t did-ai-agent .
@@ -174,6 +181,7 @@ data: {"type":"done"}
 - `GET /metrics` → Prometheus 文本:每轮成功率、轮次/模型/工具耗时直方图、token 用量、护栏命中、错误分类
 - `GET /risk/chains` → 当前启用的链与元数据可用性
 - `GET /risk/intel` → 地址情报库状态(条数、来源、上次同步)
+- `GET /risk/intel/lookup?address=0x…` → 单个地址是否命中、原因、来源、标签
 - `POST /risk/analyze` → 已上链交易的风险报告(见下一节)
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
@@ -253,10 +261,38 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
 | `DID_AI_GOPLUS_MAX_CHECKS` | `3` | 单笔交易最多查几个地址 |
 
 ```sh
+# 已上链交易
 curl -s -X POST localhost:8099/risk/analyze \
   -H 'content-type: application/json' \
   -d '{"tx_hash": "0xapprove01"}' | jq
+
+# 待签交易(unsignedTx):没有回执/日志,只看 calldata + 当前链上状态
+curl -s -X POST localhost:8099/risk/analyze \
+  -H 'content-type: application/json' \
+  -d '{"chain_id": 1, "unsigned_tx": {"from": "0x…", "to": "0x…", "data": "0x095ea7b3…"}}' | jq
 ```
+
+`tx_hash` 与 `unsigned_tx` 必须二选一;待签交易需要 `DID_AI_RISK_SOURCE=rpc`
+(fixture 模式返回 `400 unsigned_requires_rpc`)。待签报告里 `tx_hash` 为 `null`,
+`status` 是 `unsigned`;授权/operator/permit 规则照常生效,但净流出仍因缺模拟而降级。
+
+命令行批量测试用 [`scripts/risk_cli.sh`](scripts/risk_cli.sh):
+
+```sh
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh tx <hash>
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh unsigned-approve
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh unsigned-operator
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh dangerous-address
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh transfer-dangerous
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh approve-dangerous
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh errors
+```
+
+`transfer-dangerous` / `approve-dangerous` / `dangerous-address` 都实际调用
+`POST /risk/analyze`(不是只查情报库),用 Chainalysis 制裁名单里的一个地址(可用
+`DANGEROUS=0x…` 覆盖),预期是 `critical` + `sanctioned-address`;`approve-dangerous` 还会
+叠加一条 `unlimited-approval-eoa`(spender 是普通地址)。只想查库用 `intel-lookup`。这两个命令需要 rpc 源、且本地情报库
+已更新(`scripts/update_intel.py`)。
 
 | 字段 | 说明 |
 | --- | --- |

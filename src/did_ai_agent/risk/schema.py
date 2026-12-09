@@ -13,7 +13,7 @@ from __future__ import annotations
 from enum import StrEnum
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AliasChoices, BaseModel, ConfigDict, Field, model_validator
 
 
 class Severity(StrEnum):
@@ -112,7 +112,8 @@ class ReportMeta(BaseModel):
 class RiskReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    tx_hash: str
+    # 已上链交易有 hash;unsignedTx 没有
+    tx_hash: str | None = None
     chain_id: int
     verdict: Verdict
     findings: list[Finding] = Field(default_factory=list)
@@ -122,8 +123,26 @@ class RiskReport(BaseModel):
     meta: ReportMeta
 
 
-class AnalyzeRequest(BaseModel):
-    """`POST /risk/analyze` 的入参:先只支持已上链的交易。"""
+class UnsignedTx(BaseModel):
+    """待签交易:只有字段,没有 hash/回执。`data` 也接受 `input`。"""
 
-    tx_hash: str = Field(min_length=3, max_length=80)
+    model_config = ConfigDict(populate_by_name=True, extra="forbid")
+
+    from_address: str = Field(alias="from", pattern=r"^0x[0-9a-fA-F]{40}$")
+    to: str | None = Field(default=None, pattern=r"^0x[0-9a-fA-F]{40}$")
+    value: str = "0x0"
+    data: str = Field(default="0x", validation_alias=AliasChoices("data", "input"))
+
+
+class AnalyzeRequest(BaseModel):
+    """`POST /risk/analyze` 的入参:`tx_hash` 与 `unsigned_tx` 二选一。"""
+
+    tx_hash: str | None = Field(default=None, min_length=3, max_length=200)
     chain_id: int = Field(default=1, ge=1)
+    unsigned_tx: UnsignedTx | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one_source(self) -> AnalyzeRequest:
+        if bool(self.tx_hash) == bool(self.unsigned_tx):
+            raise ValueError("tx_hash 与 unsigned_tx 必须且只能提供一个")
+        return self
