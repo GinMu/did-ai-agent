@@ -190,9 +190,13 @@ data: {"type":"done"}
 | `fixture`(默认) | `fixtures/risk/` 合成样例 | 离线、可回归,CI 与容器冒烟用 |
 | `rpc` | 公共 JSON-RPC + Blockscout | 多链只读,无需 key,有限流 |
 
-`rpc` 模式只做三件只读的事:`eth_getTransactionByHash` / `eth_getTransactionReceipt`、
-内置选择器解码 calldata(approve/transfer/transferFrom/…)与 `eth_getCode` 区分 EOA/合约,
-合约再向 Blockscout 要验证状态与名字。**交易模拟还没接**,所以净流出规则会显式降级,
+`rpc` 模式只做只读的事:`eth_getTransactionByHash` / `eth_getTransactionReceipt`、
+`eth_getCode` 区分 EOA/合约;解码走三层——**Blockscout 的完整 ABI**(代理会再取实现的 ABI)
+→ **内置选择器** → **4byte 目录兜底函数名**。
+
+授权单独处理:除了看 calldata,还会解析 receipt 里的 `Approval` 日志(能覆盖 multicall/
+路由内部的授权),再 `eth_call` 查当前 `allowance`,证据里同时给出"交易里授了多少"和
+"现在额度是多少"。**交易模拟还没接**,所以净流出规则会显式降级,
 真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
 
 链由 `DID_AI_RISK_CHAINS` 控制(逗号分隔,默认 `1`),RPC 与元数据默认值在

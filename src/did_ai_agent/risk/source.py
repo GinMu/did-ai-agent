@@ -85,10 +85,17 @@ def build_fact_source(settings: Any, chains: Any | None = None) -> FactSource:
         return FixtureSource(getattr(settings, "risk_fixtures", "fixtures/risk"))
     if source == "rpc":
         from .chains import build_chains
+        from .fourbyte import FourByteClient
         from .rpc import RpcSource
 
+        fourbyte = (
+            FourByteClient(getattr(settings, "risk_fourbyte_url", "https://www.4byte.directory"))
+            if getattr(settings, "risk_fourbyte", True)
+            else None
+        )
         return RpcSource(
             chains or build_chains(settings),
             timeout=getattr(settings, "risk_http_timeout", 5.0),
+            fourbyte=fourbyte,
         )
     return UnavailableSource(f"数据源 {source!r} 尚未接通(当前支持 fixture、rpc)")

@@ -1,10 +1,13 @@
 """通过公共 JSON-RPC + Blockscout 为已上链交易取证。
 
-只做三件只读的事:
+只做四件只读的事:
 
 1. `eth_getTransactionByHash` / `eth_getTransactionReceipt`:交易与回执;
-2. 内置选择器解码 calldata(`abi.py`),拿不到 ABI 时保留 selector;
-3. `eth_getCode` 区分 EOA/合约,合约再问 Blockscout 的验证状态与名字。
+2. 解码 calldata:优先用 Blockscout 的 ABI(代理会再取实现的 ABI),其次内置选择器,
+   最后用 4byte 目录兜底函数名;
+3. 从 receipt 的 `Approval` 日志里还原授权(能覆盖 multicall/路由内部的授权),
+   并 `eth_call` 查当前 `allowance`,区分"交易里授了无限"和"现在还是无限";
+4. `eth_getCode` 区分 EOA/合约,合约再问验证状态与名字。
 
 模拟(simulation)这一步还没接:所以净流出规则会显式降级成"缺数据",而不是猜。
 公共端点有限流,失败一律转成 `SourceUnavailable`(接口层 503),让调用方知道"这次没查成",
@@ -13,16 +16,30 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Mapping
 from typing import Any
 
 import httpx
 
-from .abi import decode_input
+from .abi import decode_input, decode_with_abi, encode_call
 from .chains import ChainConfig, get_chain
-from .facts import ContractInfo, DecodedCall, TxFacts
+from .facts import (
+    ApprovalFact,
+    ContractInfo,
+    DecodedCall,
+    TxFacts,
+    approval_amount,
+    approval_spender,
+)
 from .source import SourceUnavailable, TxNotFound
+
+# keccak("Approval(address,address,uint256)")
+APPROVAL_TOPIC = "0x8c5be1e5ebec7d5bd14f71427d1e84f3dd0314c0f7b2291e5b200ac8c7c3b925"
+# keccak("ApprovalForAll(address,address,bool)")
+APPROVAL_FOR_ALL_TOPIC = "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31"
+# 常见授权函数的参数名(ABI 里的命名不统一)
+_APPROVAL_FUNCTIONS = {"approve", "increaseallowance"}
+_MAX_ABI_IMPLEMENTATIONS = 3
 
 
 def _host(url: str) -> str:
@@ -30,16 +47,20 @@ def _host(url: str) -> str:
 
 
 class RpcSource:
-    """主网只读取证。`client` 可注入,测试里不用起真网络。"""
+    """主网只读取证。`client` / `fourbyte` 可注入,测试里不用起真网络。"""
 
     def __init__(
         self,
         chains: Mapping[int, ChainConfig],
         timeout: float = 5.0,
         client: Any | None = None,
+        fourbyte: Any | None = None,
     ) -> None:
         self._chains = dict(chains)
         self._client = client or httpx.Client(timeout=timeout)
+        self._fourbyte = fourbyte
+        self._meta_cache: dict[tuple[int, str], dict[str, Any]] = {}
+        self._abi_cache: dict[tuple[int, str], list[dict[str, Any]]] = {}
 
     # ── 对外 ────────────────────────────────────────────────────────────
     def fetch(self, tx_hash: str, chain_id: int) -> TxFacts:
@@ -52,13 +73,27 @@ class RpcSource:
         if not receipt:
             raise TxNotFound(f"交易 {tx_hash} 还没有回执(可能仍在打包)")
 
+        sender = str(tx.get("from", "")).lower()
         to = (tx.get("to") or "").lower() or None
         calls: list[DecodedCall] = []
         contracts: dict[str, ContractInfo] = {}
+        approvals: list[ApprovalFact] = []
+
         if to:
-            selector, function, args = decode_input(tx.get("input"))
+            abi = self._abi_for(chain, to)
+            selector, function, args = self._decode(tx.get("input"), abi)
             calls.append(DecodedCall(target=to, selector=selector, function=function, args=args))
             contracts[to] = self._contract_info(chain, to)
+            approval = self._approval_from_call(to, sender, function, args)
+            if approval is not None:
+                approvals.append(approval)
+
+        approvals.extend(self._approvals_from_logs(receipt, sender))
+        approvals = self._dedupe_approvals(approvals)
+        for approval in approvals:
+            approval.current_allowance = self._allowance(
+                chain, approval.token, approval.owner, approval.spender
+            )
 
         status = "success"
         raw_status = receipt.get("status")
@@ -69,18 +104,97 @@ class RpcSource:
             tx_hash=tx_hash.lower(),
             chain_id=chain.chain_id,
             status=status,
-            sender=str(tx.get("from", "")).lower(),
+            sender=sender,
             to=to,
             value_wei=str(int(tx.get("value") or "0x0", 16)),
             calls=calls,
             contracts=contracts,
+            approvals=approvals,
             simulation=None,
             tool_versions={
                 "rpc": _host(chain.rpc_url),
                 "metadata": _host(chain.metadata_url) if chain.metadata_url else "none",
-                "decoder": "builtin-1",
+                "decoder": "abi+builtin+4byte" if self._fourbyte else "abi+builtin",
             },
         )
+
+    # ── calldata 解码 ───────────────────────────────────────────────────
+    def _decode(
+        self, data: str | None, abi: list[dict[str, Any]]
+    ) -> tuple[str | None, str | None, dict[str, Any]]:
+        selector = data[:10].lower() if isinstance(data, str) and len(data) >= 10 else None
+
+        name, args = decode_with_abi(data, abi)
+        if name:
+            return selector, name, args
+
+        builtin_selector, builtin_name, builtin_args = decode_input(data)
+        if builtin_name:
+            return builtin_selector, builtin_name, builtin_args
+
+        if selector and self._fourbyte is not None:
+            signature = self._fourbyte.lookup(selector)
+            if signature:
+                # 只有签名,没有参数类型 → 只保留函数名
+                return selector, signature.split("(", 1)[0], {}
+        return selector, None, {}
+
+    def _approval_from_call(
+        self, token: str, owner: str, function: str | None, args: dict[str, Any]
+    ) -> ApprovalFact | None:
+        if (function or "").lower() not in _APPROVAL_FUNCTIONS:
+            return None
+        spender = approval_spender(args)
+        amount = approval_amount(args)
+        if not spender or amount is None:
+            return None
+        return ApprovalFact(
+            token=token,
+            owner=owner,
+            spender=str(spender).lower(),
+            amount=str(amount),
+            source="calldata",
+        )
+
+    @staticmethod
+    def _approvals_from_logs(receipt: dict[str, Any], sender: str) -> list[ApprovalFact]:
+        approvals: list[ApprovalFact] = []
+        for log in receipt.get("logs") or []:
+            topics = [str(topic).lower() for topic in log.get("topics") or []]
+            if len(topics) < 3 or topics[0] != APPROVAL_TOPIC:
+                continue
+            owner = "0x" + topics[1][-40:]
+            if owner != sender:
+                continue  # 只关心这笔交易所有者自己的授权
+            token = str(log.get("address") or "").lower()
+            if not token:
+                continue
+            try:
+                amount = int(str(log.get("data") or "0x0"), 16)
+            except ValueError:
+                continue
+            approvals.append(
+                ApprovalFact(
+                    token=token,
+                    owner=owner,
+                    spender="0x" + topics[2][-40:],
+                    amount=str(amount),
+                    source="log",
+                )
+            )
+        return approvals
+
+    @staticmethod
+    def _dedupe_approvals(approvals: list[ApprovalFact]) -> list[ApprovalFact]:
+        seen: set[tuple[str, str, str]] = set()
+        unique: list[ApprovalFact] = []
+        for approval in approvals:
+            key = (approval.token, approval.spender, approval.amount)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(approval)
+        return unique
 
     # ── JSON-RPC ────────────────────────────────────────────────────────
     def _rpc(self, chain: ChainConfig, method: str, params: list[Any]) -> Any:
@@ -93,38 +207,88 @@ class RpcSource:
             raise SourceUnavailable(f"RPC 返回 HTTP {response.status_code}")
         try:
             body = response.json()
-        except (ValueError, json.JSONDecodeError) as exc:
+        except ValueError as exc:
             raise SourceUnavailable("RPC 返回了非 JSON 响应") from exc
         if isinstance(body, dict) and body.get("error"):
             message = str((body.get("error") or {}).get("message", "unknown"))
             raise SourceUnavailable(f"RPC 错误:{message}")
         return body.get("result") if isinstance(body, dict) else None
 
-    # ── 合约元数据 ──────────────────────────────────────────────────────
+    # ── 授权额度 ────────────────────────────────────────────────────────
+    def _allowance(self, chain: ChainConfig, token: str, owner: str, spender: str) -> str | None:
+        data = encode_call("allowance(address,address)", ["address", "address"], [owner, spender])
+        try:
+            result = self._rpc(chain, "eth_call", [{"to": token, "data": data}, "latest"])
+        except SourceUnavailable:
+            return None  # 代币没实现 allowance/RPC 拒绝调用:降级,不影响主流程
+        if not result or not isinstance(result, str) or result == "0x":
+            return None
+        try:
+            return str(int(result, 16))
+        except ValueError:
+            return None
+
+    # ── 合约元数据与 ABI ────────────────────────────────────────────────
     def _contract_info(self, chain: ChainConfig, address: str) -> ContractInfo:
         code = self._rpc(chain, "eth_getCode", [address, "latest"])
         if not code or code in {"0x", "0x0"}:
             return ContractInfo(address=address, is_contract=False)
 
-        verified, name = self._metadata(chain, address)
-        return ContractInfo(address=address, name=name, is_contract=True, verified=verified)
+        meta = self._metadata(chain, address)
+        return ContractInfo(
+            address=address,
+            name=meta.get("name"),
+            is_contract=True,
+            verified=meta.get("verified"),
+        )
 
-    def _metadata(self, chain: ChainConfig, address: str) -> tuple[bool | None, str | None]:
-        """查不到(没配元数据源/404/超时)就返回 None,让规则显式降级,而不是判"未验证"。"""
+    def _abi_for(self, chain: ChainConfig, address: str) -> list[dict[str, Any]]:
+        key = (chain.chain_id, address)
+        if key in self._abi_cache:
+            return self._abi_cache[key]
+
+        meta = self._metadata(chain, address)
+        abi: list[dict[str, Any]] = list(meta.get("abi") or [])
+        # 代理合约:代理地址上的 ABI 只有 upgrade/admin,真正的业务函数在实现里
+        for implementation in (meta.get("implementations") or [])[:_MAX_ABI_IMPLEMENTATIONS]:
+            impl = (
+                implementation.get("address_hash") or implementation.get("address") or ""
+            ).lower()
+            if impl:
+                abi.extend(self._metadata(chain, impl).get("abi") or [])
+        self._abi_cache[key] = abi
+        return abi
+
+    def _metadata(self, chain: ChainConfig, address: str) -> dict[str, Any]:
+        """查不到(没配元数据源/404/超时)返回空 dict,让规则显式降级。"""
         if not chain.metadata_url:
-            return None, None
+            return {}
+        key = (chain.chain_id, address)
+        if key in self._meta_cache:
+            return self._meta_cache[key]
         try:
             response = self._client.get(
                 f"{chain.metadata_url.rstrip('/')}/api/v2/smart-contracts/{address}"
             )
         except httpx.HTTPError:
-            return None, None
+            self._meta_cache[key] = {}
+            return {}
         if response.status_code != 200:
-            return None, None
+            self._meta_cache[key] = {}
+            return {}
         try:
             data = response.json()
-        except (ValueError, json.JSONDecodeError):
-            return None, None
+        except ValueError:
+            self._meta_cache[key] = {}
+            return {}
         if not isinstance(data, dict):
-            return None, None
-        return bool(data.get("is_verified")), data.get("name")
+            self._meta_cache[key] = {}
+            return {}
+        meta = {
+            "verified": bool(data.get("is_verified")),
+            "name": data.get("name"),
+            "abi": data.get("abi") or [],
+            "implementations": data.get("implementations") or [],
+        }
+        self._meta_cache[key] = meta
+        return meta

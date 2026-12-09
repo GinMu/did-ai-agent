@@ -12,13 +12,20 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
-from .facts import TxFacts, counterparties
+from .facts import (
+    ApprovalFact,
+    TxFacts,
+    approval_amount,
+    approval_spender,
+    counterparties,
+)
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.1.0"
+RULES_VERSION = "1.2.0"
 
 # uint256 上限:approve 常见写法是 2**256-1
 MAX_UINT256 = 2**256 - 1
+
 # 资产净流出超过这个比例判 High(业务文档第 6 节)
 OUTFLOW_HIGH_RATIO = 0.8
 # 视为"无限授权"的函数
@@ -49,13 +56,6 @@ def _is_unlimited(value: Any) -> bool:
     return False
 
 
-def _approval_amount(args: dict[str, Any]) -> Any:
-    for key in ("amount", "value", "allowance"):
-        if key in args:
-            return args[key]
-    return None
-
-
 def _dangerous_counterparty(facts: TxFacts) -> RuleResult:
     """对手方命中危险地址库:交易对手方本身有问题,优先级最高。"""
     missing = list(facts.intel_missing)
@@ -84,16 +84,49 @@ def _dangerous_counterparty(facts: TxFacts) -> RuleResult:
     return RuleResult(findings, missing)
 
 
-def _unlimited_approval(facts: TxFacts) -> RuleResult:
-    findings: list[Finding] = []
-    missing: list[str] = []
+def _approvals_from_calls(facts: TxFacts) -> list[ApprovalFact]:
+    """兼容只带 calldata 的 facts(测试/旧 fixture):从调用里还原授权。"""
+    approvals: list[ApprovalFact] = []
     for call in facts.calls:
         if (call.function or "").lower() not in _APPROVAL_FUNCTIONS:
             continue
-        amount = _approval_amount(call.args)
-        if not _is_unlimited(amount):
+        amount = approval_amount(call.args)
+        spender = approval_spender(call.args)
+        if amount is None or spender is None:
             continue
-        contract = facts.contracts.get(call.target.lower())
+        approvals.append(
+            ApprovalFact(
+                token=call.target,
+                owner=facts.sender,
+                spender=str(spender),
+                amount=str(amount),
+                source="calldata",
+            )
+        )
+    return approvals
+
+
+def _approval_list(facts: TxFacts) -> list[ApprovalFact]:
+    """优先用取证层给的授权(receipt 日志更全),去重后返回。"""
+    approvals = list(facts.approvals) or _approvals_from_calls(facts)
+    seen: set[tuple[str, str, str]] = set()
+    unique: list[ApprovalFact] = []
+    for approval in approvals:
+        key = (approval.token.lower(), approval.spender.lower(), approval.amount)
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(approval)
+    return unique
+
+
+def _unlimited_approval(facts: TxFacts) -> RuleResult:
+    findings: list[Finding] = []
+    missing: list[str] = []
+    for approval in _approval_list(facts):
+        if not _is_unlimited(approval.amount):
+            continue
+        contract = facts.contracts.get(approval.token.lower())
         if contract is not None and contract.is_contract is False:
             continue  # 目标是普通地址:没有"合约验证"这回事
         if contract is None or contract.verified is None:
@@ -110,12 +143,12 @@ def _unlimited_approval(facts: TxFacts) -> RuleResult:
                     "token": contract.address,
                     "tokenName": contract.name,
                     "verified": contract.verified,
-                    "spender": call.args.get("spender"),
+                    "spender": approval.spender,
                     "amount": "unlimited",
-                    "function": call.function,
-                    "selector": call.selector,
+                    "source": approval.source,
+                    "currentAllowance": approval.current_allowance,
                 },
-                source="calldata+metadata",
+                source="calldata/logs+metadata",
                 remediation="把额度改为本次实际用量;或在钱包里撤销该授权",
             )
         )

@@ -223,6 +223,7 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 | 多链注册表(chain_id → RPC/元数据,可覆盖) | `src/did_ai_agent/risk/chains.py`、`GET /risk/chains` |
 | 地址情报(危险地址 + 标签,ETag 增量) | `src/did_ai_agent/intel/`、`scripts/update_intel.py` |
 | GoPlus 恶意地址查询(可选,按地址缓存) | `src/did_ai_agent/intel/goplus.py` |
+| 完整 ABI/4byte 解码 + Approval 日志 + 额度查询 | `risk/abi.py`、`risk/rpc.py`、`risk/rules.py` |
 | `POST /risk/analyze` | `src/did_ai_agent/app.py` |
 
 下一步:交易模拟(Tenderly 或自建 fork)→ 完整 ABI/4byte 解码 → 情报库;

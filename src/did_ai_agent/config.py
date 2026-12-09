@@ -43,6 +43,9 @@ class Settings(BaseSettings):
     # 覆盖或新增链:{"56": {"rpc_url": "...", "metadata_url": "..."}}
     risk_chain_overrides: str = ""
     risk_http_timeout: float = 5.0
+    # 4byte 目录:合约没有 ABI 时兜底解析函数名(不影响定级,失败就降级)
+    risk_fourbyte: bool = True
+    risk_fourbyte_url: str = "https://www.4byte.directory"
 
     # 地址情报(危险地址 + 标签);库不存在时服务照常起,但相关规则会降级为 unknown
     intel_enabled: bool = True

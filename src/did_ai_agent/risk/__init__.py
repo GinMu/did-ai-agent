@@ -10,7 +10,7 @@
 
 from .chains import KNOWN_CHAINS, ChainConfig, build_chains, describe, get_chain
 from .engine import analyze
-from .facts import ContractInfo, DecodedCall, TxFacts
+from .facts import ApprovalFact, ContractInfo, DecodedCall, TxFacts
 from .schema import (
     AnalyzeRequest,
     AssetChange,
@@ -33,6 +33,7 @@ from .source import (
 
 __all__ = [
     "AnalyzeRequest",
+    "ApprovalFact",
     "AssetChange",
     "ChainConfig",
     "KNOWN_CHAINS",

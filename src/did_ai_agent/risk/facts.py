@@ -39,6 +39,23 @@ class DecodedCall(BaseModel):
     args: dict[str, Any] = Field(default_factory=dict)
 
 
+class ApprovalFact(BaseModel):
+    """一次授权:来自 calldata 或 receipt 里的 Approval 日志。
+
+    `current_allowance` 是链上 `allowance(owner, spender)` 的当前值(查不到就是 None),
+    用来区分"交易里授了无限额度"和"现在额度确实还是无限"。
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    owner: str
+    spender: str
+    amount: str
+    source: Literal["calldata", "log"] = "calldata"
+    current_allowance: str | None = None
+
+
 class TxFacts(BaseModel):
     """一笔交易的只读取证结果。"""
 
@@ -51,6 +68,7 @@ class TxFacts(BaseModel):
     to: str | None = None
     value_wei: str = "0"
     calls: list[DecodedCall] = Field(default_factory=list)
+    approvals: list[ApprovalFact] = Field(default_factory=list)
     # 地址 → 元数据;地址统一小写
     contracts: dict[str, ContractInfo] = Field(default_factory=dict)
     simulation: SimulationReport | None = None
@@ -69,6 +87,25 @@ class TxFacts(BaseModel):
 
 
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+
+def _first_arg(args: dict[str, Any], names: tuple[str, ...]) -> Any:
+    for name in names:
+        if name in args:
+            return args[name]
+    return None
+
+
+def approval_spender(args: dict[str, Any]) -> Any:
+    """授权对象;不同 ABI 的参数名不统一(_spender / spender / operator)。"""
+    return _first_arg(args, ("spender", "_spender", "operator", "_operator"))
+
+
+def approval_amount(args: dict[str, Any]) -> Any:
+    """授权额度;不同 ABI 的参数名不统一(_value / value / amount / wad)。"""
+    return _first_arg(
+        args, ("amount", "_amount", "value", "_value", "addedValue", "wad", "allowance")
+    )
 
 
 def counterparties(facts: TxFacts) -> list[tuple[str, str]]:
