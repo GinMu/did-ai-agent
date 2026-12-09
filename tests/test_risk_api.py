@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 from did_ai_agent.app import app, build_runtime
 from did_ai_agent.config import Settings
 from did_ai_agent.intel import IntelStore
-from did_ai_agent.intel.store import Flag, Label
+from did_ai_agent.intel.store import DomainFlag, Flag, Label
 
 ROOT = Path(__file__).resolve().parent.parent
 FIXTURES = ROOT / "fixtures" / "risk"
@@ -196,3 +196,34 @@ def test_intel_lookup_reports_flag_and_label(tmp_path):
     assert body["flagged"] is True
     assert body["source"] == "ofac-sanctions"
     assert body["label"] == "Sanctioned Router"
+
+
+def test_phishing_origin_is_critical(tmp_path):
+    db_path = tmp_path / "intel.sqlite"
+    db = IntelStore.open(db_path, create=True)
+    db.sync_domains(
+        "scamsniffer-domains",
+        [DomainFlag("claim-paws.community", "ScamSniffer 钓鱼域名库", "scamsniffer-domains")],
+    )
+    db.close()
+
+    previous = app.state.runtime
+    app.state.runtime = _runtime(intel_db=str(db_path))
+    try:
+        body = client.post(
+            "/risk/analyze",
+            json={"tx_hash": "0xswap01", "origin": "https://claim-paws.community/"},
+        ).json()
+    finally:
+        app.state.runtime = previous
+
+    assert body["verdict"]["level"] == "critical"
+    assert body["findings"][0]["rule_id"] == "phishing-origin"
+    assert body["origin"]["domain"] == "claim-paws.community"
+    assert body["origin"]["flagged"] is True
+
+
+def test_invalid_origin_returns_400(rt):
+    resp = client.post("/risk/analyze", json={"tx_hash": "0xswap01", "origin": "http://localhost"})
+    assert resp.status_code == 400
+    assert resp.json()["error_code"] == "invalid_origin"

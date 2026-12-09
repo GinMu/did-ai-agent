@@ -300,3 +300,55 @@ def test_approve_on_non_contract_token_is_ignored():
     )
     assert report.findings == []
     assert report.verdict.level == "info"
+
+
+def test_phishing_origin_is_critical():
+    report = analyze(
+        facts(
+            calls=[{"target": VERIFIED, "function": "swap", "args": {}}],
+            contracts={VERIFIED: {"address": VERIFIED, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            origin="https://claim-paws.community/claim",
+            origin_domain="claim-paws.community",
+            origin_flagged=True,
+            origin_reason="ScamSniffer 钓鱼域名库",
+            origin_source="scamsniffer-domains",
+        )
+    )
+    assert report.verdict.level == "critical"
+    finding = report.findings[0]
+    assert finding.rule_id == "phishing-origin"
+    assert finding.evidence["domain"] == "claim-paws.community"
+    assert report.origin is not None and report.origin.flagged is True
+
+
+def test_origin_without_domain_intel_degrades():
+    report = analyze(
+        facts(
+            calls=[{"target": VERIFIED, "function": "swap", "args": {}}],
+            contracts={VERIFIED: {"address": VERIFIED, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            origin="https://example.com",
+            origin_domain="example.com",
+            origin_intel_loaded=False,
+        )
+    )
+    assert report.verdict.level == "unknown"
+    assert report.meta.missing == ["domain_intel"]
+
+
+def test_clean_origin_does_not_add_findings():
+    report = analyze(
+        facts(
+            calls=[{"target": VERIFIED, "function": "swap", "args": {}}],
+            contracts={VERIFIED: {"address": VERIFIED, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            origin="https://app.uniswap.org",
+            origin_domain="app.uniswap.org",
+            origin_flagged=False,
+            origin_intel_loaded=True,
+        )
+    )
+    assert report.findings == []
+    assert report.verdict.level == "info"
+    assert report.origin is not None and report.origin.flagged is False

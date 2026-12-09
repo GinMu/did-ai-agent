@@ -17,10 +17,11 @@ services:
       DID_AI_CHECKPOINT_BACKEND: sqlite
       DID_AI_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
       DID_AI_INTEL_DB: /app/data/intel/intel.sqlite
-      # fixture = 离线样例;rpc = 公共端点(测 unsignedTx/真实交易)
-      DID_AI_RISK_SOURCE: ${DID_AI_RISK_SOURCE:-fixture}
-      DID_AI_RISK_CHAINS: ${DID_AI_RISK_CHAINS:-1}
-      DID_AI_GOPLUS_ENABLED: ${DID_AI_GOPLUS_ENABLED:-false}
+      # rpc = 公共端点(测 unsignedTx/真实交易/GoPlus);fixture = 离线样例
+      DID_AI_RISK_SOURCE: ${DID_AI_RISK_SOURCE:-rpc}
+      DID_AI_RISK_CHAINS: "${DID_AI_RISK_CHAINS:-1,56,137,42161,10,8453,43114,100,534352,59144}"
+      # 默认开启 GoPlus(匿名模式,无需 key);登录配额用 DID_AI_GOPLUS_APP_KEY/SECRET
+      DID_AI_GOPLUS_ENABLED: ${DID_AI_GOPLUS_ENABLED:-true}
     volumes:
       - did-ai-data:/app/data
     healthcheck:

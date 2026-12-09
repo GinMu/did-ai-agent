@@ -18,6 +18,7 @@ from .schema import (
     SEVERITY_RANK,
     SEVERITY_SCORE,
     Finding,
+    OriginReport,
     ReportMeta,
     RiskReport,
     Verdict,
@@ -43,6 +44,18 @@ def _summary(findings: list[Finding]) -> str:
     if len(findings) == 1:
         return top.title
     return f"{top.title}(共 {len(findings)} 项发现)"
+
+
+def _origin(facts: TxFacts) -> OriginReport | None:
+    if not facts.origin or not facts.origin_domain:
+        return None
+    return OriginReport(
+        url=facts.origin,
+        domain=facts.origin_domain,
+        flagged=facts.origin_flagged,
+        source=facts.origin_source,
+        reason=facts.origin_reason,
+    )
 
 
 def analyze(facts: TxFacts, *, evaluated_at: datetime | None = None) -> RiskReport:
@@ -102,6 +115,7 @@ def analyze(facts: TxFacts, *, evaluated_at: datetime | None = None) -> RiskRepo
         verdict=verdict,
         findings=findings,
         simulation=facts.simulation,
+        origin=_origin(facts),
         labels=dict(facts.address_labels),
         meta=meta,
     )

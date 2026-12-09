@@ -10,9 +10,11 @@ from did_ai_agent.intel.update import (
     ETH_LABELS_ACCOUNTS,
     OFAC_SANCTIONS,
     SCAMSNIFFER_ADDRESSES,
+    SCAMSNIFFER_DOMAINS,
     SourceSpec,
     UpdateError,
     parse_chainalysis_index,
+    parse_domains,
     parse_flags,
     parse_labels,
     parse_ofac_flags,
@@ -208,4 +210,30 @@ def test_unknown_kind_is_not_silently_ignored(tmp_path):
     spec = SourceSpec(name="weird", url="https://example", kind="labels")
     with pytest.raises(UpdateError):
         update_source(db, spec, FakeClient([Response(payload={"not": "list"})]))
+    db.close()
+
+
+def test_parse_domains_filters_invalid():
+    domains = parse_domains(
+        SCAMSNIFFER_DOMAINS,
+        ["Phish.Example", "bad domain", "http://x.com", 123, "a.b.example.com."],
+    )
+    assert [item.domain for item in domains] == ["a.b.example.com", "phish.example"]
+
+
+def test_domain_source_is_incremental(tmp_path):
+    db = store(tmp_path)
+    client = FakeClient([Response(payload=["a.com", "b.com"], etag="d1")])
+    first = update_source(db, SCAMSNIFFER_DOMAINS, client)
+    assert first.added == 2
+    assert db.domain_flag("sub.a.com") is not None
+
+    second = update_source(db, SCAMSNIFFER_DOMAINS, FakeClient([Response(status=304)]))
+    assert second.status == "not_modified"
+
+    third = update_source(
+        db, SCAMSNIFFER_DOMAINS, FakeClient([Response(payload=["b.com", "c.com"], etag="d2")])
+    )
+    assert (third.added, third.removed, third.changed) == (1, 1, 0)
+    assert db.domain_flag("a.com") is None
     db.close()

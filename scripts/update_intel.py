@@ -48,7 +48,10 @@ def main(argv: list[str] | None = None) -> int:
             )
 
     stats = store.stats()
-    print(f"\ndb={stats['path']} flags={stats['flags']} labels={stats['labels']}")
+    print(
+        f"\ndb={stats['path']} flags={stats['flags']} labels={stats['labels']} "
+        f"domains={stats['domains']}"
+    )
     store.close()
     return 1 if failed else 0
 

@@ -1,0 +1,221 @@
+# 交易风险分析
+
+`POST /risk/analyze` 分析一笔交易:取证 → 确定性规则 → 报告。支持两种输入:
+
+- **已上链交易**:`tx_hash`,能拿到回执与日志;
+- **待签交易**:`unsigned_tx`,没有回执,只看 calldata 与当前链上状态。
+
+另外两个参数:`chain_id`(默认 `1`,目前支持 1/56/137/42161/10/8453/43114/100/534352/59144)
+和 `origin`(发起交易的 dApp URL/域名,可选,用来判断是否钓鱼站)。
+
+规则与报告契约不随数据源变化;数据缺失时 `verdict.level` 是 `unknown`,**不会降级成 low**。
+
+## 1. 取证来源
+
+| `DID_AI_RISK_SOURCE` | 取证 | 说明 |
+| --- | --- | --- |
+| `fixture`(服务默认) | `fixtures/risk/` 合成样例 | 离线、可回归,CI 与容器冒烟用 |
+| `rpc` | 公共 JSON-RPC + Blockscout | 多链只读,无需 key,有限流 |
+
+`rpc` 模式只做只读的事:`eth_getTransactionByHash` / `eth_getTransactionReceipt`、
+`eth_getCode` 区分 EOA/合约;解码走三层——**Blockscout 的完整 ABI**(代理会再取实现的 ABI)
+→ **内置选择器** → **4byte 目录兜底函数名**。
+
+授权单独处理:除了看 calldata,还会解析 receipt 里的 `Approval` / `ApprovalForAll` 日志
+(能覆盖 multicall/路由内部的授权),再 `eth_call` 查当前 `allowance` 与 operator 是否为合约,
+证据里同时给出"交易里授了多少"和"现在额度是多少"。permit(EIP-2612 与 DAI 风格)也从
+calldata 识别:`allowed=True` 的 DAI permit 等价于无限额度。
+
+**交易模拟还没接**,所以净流出规则会显式降级,真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
+
+## 2. 链
+
+链由 `DID_AI_RISK_CHAINS` 控制(逗号分隔,默认 `1`),RPC 与元数据默认值在
+[`risk/chains.py`](../src/did_ai_agent/risk/chains.py);`GET /risk/chains` 返回当前启用的链
+以及 `has_metadata`(拿不到验证状态时报告会降级)。已内置:
+
+| chain_id | 链 | 元数据 |
+| --- | --- | --- |
+| 1 | Ethereum | Blockscout |
+| 56 / 137 / 42161 / 10 / 8453 / 43114 / 100 / 534352 / 59144 | BSC / Polygon / Arbitrum / Optimism / Base / Avalanche / Gnosis / Scroll / Linea | 未配置(可覆盖) |
+
+本地 [`compose.yaml`](../compose.yaml) 默认把 10 条链全部启用。BSC/Polygon 等要拿到验证状态,
+用 `DID_AI_RISK_CHAIN_OVERRIDES` 指向你自己的 Blockscout 或代理;否则"未验证合约"类规则会
+显式缺数据,而不是误判。
+
+链的选择和 origin 判定是两件事:`chain_id` 决定取证走哪条链,钓鱼域名库与链无关。
+
+## 3. 地址情报(危险地址 + 标签)
+
+本地 SQLite 存两类数据:命中**危险地址库** → `critical`;地址**标签**(CEX/协议/代币)只用于展示。
+
+```sh
+uv run python scripts/update_intel.py        # 首次全量,之后按 ETag 增量
+curl -s localhost:8099/risk/intel | jq       # 库状态与上次同步时间
+```
+
+| 来源 | 内容 | 说明 |
+| --- | --- | --- |
+| ScamSniffer `blacklist/address.json` | 2530 个钓鱼地址 | **该仓库地址库自 2024-02 停更**,只作历史黑名单;域名库(35 万+)不进交易分析 |
+| eth-labels `data/json/accounts.json` | 约 11 万条地址标签 | MIT;标签进报告的 `labels` 与证据 |
+| OFAC SDN(`SDN.XML`) | 127 个 EVM 地址 | 官方制裁名单,公共领域;24MB,靠 ETag 跳过重复下载 |
+| Chainalysis 制裁索引 | 185 个地址 | 链上 Oracle 的索引快照,活跃维护;具体许可以上游仓库为准 |
+| ScamSniffer `blacklist/domains.json` | 36 万+ 钓鱼域名 | 每天更新;用于 `origin` 判定,命中即 Critical |
+
+制裁地址命中会走单独规则 `sanctioned-address`(Critical),证据里带 `list` 字段说明是哪个名单,
+不会和"危险对手方"重复报。地址库和制裁库都是 `chain_id=0` 通配所有 EVM 链。
+
+增量更新靠条件请求(ETag):`304` 直接跳过;`200` 时按 `(address, chain_id)` 做行级 diff,
+只写新增/删除/变化。库不存在时服务照常启动,但"危险地址"规则会因缺 `address_intel`
+降级为 `unknown` —— **没查过不等于安全**。数据许可:ScamSniffer 为 GPL-3.0、
+eth-labels 为 MIT,这里只在本机消费、不转售。
+
+### 交易来源(origin)
+
+请求可以带 `origin`(完整 URL 或裸域名)。服务只取 hostname,按父域名逐级匹配钓鱼域名库:
+`a.b.example.com` 会依次查 `a.b.example.com` / `b.example.com` / `example.com`。
+
+| 情况 | 结果 |
+| --- | --- |
+| 命中钓鱼域名库 | `critical` + `phishing-origin`,证据带 origin/domain/list/reason |
+| origin 传了、但域名库没有数据 | `unknown`,missing `domain_intel`(没查过不等于安全) |
+| 不传 origin | 不做这项判断,也不产生 missing |
+
+域名库和链无关:同一条钓鱼域名在 10 条 EVM 链上都算命中;`chain_id` 只决定取证走哪条链。
+
+## 4. GoPlus(可选)
+
+本地库没命中的对手方,按地址查
+[GoPlus 恶意地址 API](https://docs.gopluslabs.io/reference/addresscontractusingget_1);
+签名方式 `sha1(app_key + time + app_secret)` 换 Bearer token。结果按地址缓存 24 小时,
+单笔交易最多查 `DID_AI_GOPLUS_MAX_CHECKS`(默认 3)个地址,避免配额被一笔交易吃光。
+
+官方文档把该接口标注为 **free**,但未公开每日次数。**不配 key 也能匿名调用**(不带
+`Authorization`),实测可用、限流更严,适合验证;生产建议申请 app_key 走签名换 token。
+查询失败时报告会带 `missing: ["goplus"]` 并降级,不会判成安全。`GET /risk/intel` 会显示
+当前是 `anonymous` 还是 `authenticated`。
+
+| 变量 | 默认 | 说明 |
+| --- | --- | --- |
+| `DID_AI_GOPLUS_ENABLED` | `false` | 打开后:有 key 走签名,没 key 走匿名 |
+| `DID_AI_GOPLUS_APP_KEY` / `_APP_SECRET` | 空 | 在 GoPlus 控制台申请 |
+| `DID_AI_GOPLUS_TTL_SECONDS` | `86400` | 地址查询结果缓存时间 |
+| `DID_AI_GOPLUS_MAX_CHECKS` | `3` | 单笔交易最多查几个地址 |
+
+本地 [`compose.yaml`](../compose.yaml) 为了方便测试,默认 `DID_AI_GOPLUS_ENABLED=true` 且
+`DID_AI_RISK_SOURCE=rpc`(匿名 GoPlus,无需 key);服务本身和 `.env.example` 的默认仍是
+关闭/离线,生产按需配置。
+
+## 5. 请求示例
+
+```sh
+# 已上链交易
+curl -s -X POST localhost:8099/risk/analyze \
+  -H 'content-type: application/json' \
+  -d '{"tx_hash": "0xapprove01"}' | jq
+
+# 待签交易(unsignedTx)+ 钓鱼 origin;BSC 上一样支持
+curl -s -X POST localhost:8099/risk/analyze \
+  -H 'content-type: application/json' \
+  -d '{"chain_id": 56, "origin": "https://claim-paws.community/claim",
+       "unsigned_tx": {"from": "0x…", "to": "0x…", "data": "0x095ea7b3…"}}' | jq
+```
+
+`tx_hash` 与 `unsigned_tx` 必须二选一;待签交易需要 `DID_AI_RISK_SOURCE=rpc`
+(fixture 模式返回 `400 unsigned_requires_rpc`)。待签报告里 `tx_hash` 为 `null`,
+`status` 是 `unsigned`;授权/operator/permit 规则照常生效,但净流出仍因缺模拟而降级。
+
+## 6. 报告字段
+
+| 字段 | 说明 |
+| --- | --- |
+| `verdict.level` | `critical` / `high` / `medium` / `low` / `info` / **`unknown`** |
+| `verdict.score` | 0–100,只用于排序,不是概率 |
+| `findings[]` | 每条带 `evidence`、`source`、`remediation`,可自行复核 |
+| `simulation` | 模拟后的资产变化;没有就是 `null` |
+| `origin` | 来源判定:`url` / `domain` / `flagged` / `source` / `reason`;没传就是 `null` |
+| `labels` | 交易涉及地址的人类可读标签(eth-labels) |
+| `meta` | `rulesVersion`、`toolVersions`、`evaluatedAt`、`missing` |
+
+数据缺失时 `level=unknown`,**不会降级成 low** —— 这是产品底线。外部取证拿不到(超时、限流、
+合约没被索引)同样只会降级,不会变成"没风险"。样例:
+
+| tx_hash | 场景 | 结论 |
+| --- | --- | --- |
+| `0xapprove01` | 无限额度授权给未验证合约 | `high` |
+| `0xdrain01` | 模拟净流出 92% | `high` |
+| `0xswap01` | 正常 swap | `info` |
+| `0xreceipt01` | 缺交易模拟 | `unknown` |
+
+## 7. 规则
+
+| rule_id | 等级 | 触发条件 |
+| --- | --- | --- |
+| `phishing-origin` | Critical | 交易由已知钓鱼域名发起 |
+| `sanctioned-address` | Critical | 对手方命中 OFAC / Chainalysis 制裁名单 |
+| `dangerous-counterparty` | Critical | 对手方命中地址情报库(如 GoPlus 钓鱼/盗币) |
+| `unlimited-approval-eoa` | High | 无限额度授权给普通地址 |
+| `unlimited-approval-unverified` | High | 无限额度授权给未验证合约 |
+| `unlimited-permit` | High | EIP-2612 / DAI permit 额度为无限 |
+| `operator-approval-eoa` | High | `setApprovalForAll` 给普通地址 |
+| `unverified-contract` | Medium | 与未验证合约交互 |
+| `asset-net-outflow` | High | 模拟净流出 > 80% |
+
+无限授权检查的是 **spender**(被授权方),不是 token:真实钓鱼是"USDC 无限授权给未验证/普通地址"。
+token 本身不是合约时(approve 不可能生效)直接跳过。规则版本在 `risk.rules.RULES_VERSION`,
+改阈值或加规则都要升版本。
+
+## 8. 命令行测试
+
+[`scripts/risk_cli.sh`](../scripts/risk_cli.sh) 把常用场景包成命令。前提:服务已启动;测真实交易/
+unsigned/危险地址需要 `DID_AI_RISK_SOURCE=rpc`;危险地址用例还需要本地情报库已更新。
+
+| 命令 | 作用 | 预期 |
+| --- | --- | --- |
+| `health` / `chains` / `intel` / `metrics` | 探活、启用的链、情报库状态、Prometheus 指标 | 200 JSON/文本 |
+| `fixtures` | 4 个离线样例 | `high` / `high` / `info` / `unknown` |
+| `tx <hash> [chain]` | 分析已上链交易 | 取决于证据,缺模拟时可能是 `unknown` |
+| `unsigned-approve` | 待签无限授权(USDC + 普通地址 spender) | `high` `unlimited-approval-eoa` |
+| `unsigned-transfer` | 待签转账 | 常见 `unknown`(缺模拟) |
+| `unsigned-operator` | 待签 `setApprovalForAll` 给 EOA | `high` `operator-approval-eoa` |
+| `dangerous-address` | 用转账探测默认危险地址(实际调 `/risk/analyze`) | `critical` `sanctioned-address` |
+| `transfer-dangerous` | 待签转账给危险地址 | `critical` |
+| `approve-dangerous` | 待签无限授权给危险地址 | `critical` + `high` |
+| `intel-lookup` | 只查情报库(不走分析),调试用 | `flagged` / `source` / `label` |
+| `phishing-origin` | 待签授权 + 钓鱼 origin(默认 `claim-paws.community`) | `critical` `phishing-origin` |
+| `errors` | 404 / 422 / 400 三条错误路径 | 对应 `error_code` |
+| `all` | 依次跑主流程 | — |
+
+所有 analyze 命令都支持 `ORIGIN=https://…` 注入来源;`CHAIN=56` 可切到 BSC。
+
+```sh
+BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh all
+DANGEROUS=0x... sh scripts/risk_cli.sh transfer-dangerous   # 覆盖默认危险地址
+sh scripts/risk_cli.sh                                     # 不带参数打印用法
+```
+
+`dangerous-address` / `transfer-dangerous` / `approve-dangerous` 都实际调用
+`POST /risk/analyze`,默认用 Chainalysis 制裁名单里的地址,预期 `critical`;`approve-dangerous`
+还会叠加 `unlimited-approval-eoa`。
+
+**验证 GoPlus 是否生效**:用一个本地库没有、但 GoPlus 标记的地址(如 Wormhole 攻击者
+`0x629e7Da20197a5429d30da36E77d06CdF796b71A`):
+
+```sh
+DANGEROUS=0x629e7Da20197a5429d30da36E77d06CdF796b71A sh scripts/risk_cli.sh approve-dangerous
+```
+
+预期 `critical`,finding 为 `dangerous-counterparty`,reason 是 `GoPlus 标记:盗币攻击`。
+
+## 9. 相关代码
+
+| 主题 | 位置 |
+| --- | --- |
+| 报告契约 | [`risk/schema.py`](../src/did_ai_agent/risk/schema.py) |
+| origin 解析与域名匹配 | [`risk/origin.py`](../src/did_ai_agent/risk/origin.py) |
+| 规则与版本 | [`risk/rules.py`](../src/did_ai_agent/risk/rules.py) |
+| 聚合与 `unknown` 降级 | [`risk/engine.py`](../src/did_ai_agent/risk/engine.py) |
+| 取证(fixture / RPC / ABI / 4byte) | [`risk/source.py`](../src/did_ai_agent/risk/source.py)、[`risk/rpc.py`](../src/did_ai_agent/risk/rpc.py) |
+| 多链配置 | [`risk/chains.py`](../src/did_ai_agent/risk/chains.py) |
+| 地址情报与增量更新 | [`intel/`](../src/did_ai_agent/intel/) |
+| HTTP 接口 | [`app.py`](../src/did_ai_agent/app.py) |

@@ -61,6 +61,7 @@ from .risk import (
 )
 from .risk.chains import ChainConfig, build_chains
 from .risk.chains import describe as describe_chains
+from .risk.origin import parse_origin
 from .sessions import InFlight, ResumeLedger, SessionStatus, SessionStore
 from .tools.registry import TOOLS
 
@@ -450,6 +451,15 @@ def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
     except FactSourceError as exc:
         rt.metrics.inc("agent_errors_total", code="invalid_tx_hash")
         return _error(400, "invalid_tx_hash", str(exc))
+
+    # origin 只看域名,和链无关;链由 req.chain_id 决定(1/56/137/…)
+    if req.origin:
+        try:
+            origin = parse_origin(req.origin)
+        except ValueError as exc:
+            rt.metrics.inc("agent_errors_total", code="invalid_origin")
+            return _error(400, "invalid_origin", str(exc))
+        facts = facts.model_copy(update={"origin": origin.url, "origin_domain": origin.domain})
 
     # 情报库缺失/未更新时 enrich 会把 intel_loaded 标成 False,规则据此降级
     facts = rt.intel.enrich(facts)

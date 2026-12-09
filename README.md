@@ -182,143 +182,21 @@ data: {"type":"done"}
 - `GET /risk/chains` → 当前启用的链与元数据可用性
 - `GET /risk/intel` → 地址情报库状态(条数、来源、上次同步)
 - `GET /risk/intel/lookup?address=0x…` → 单个地址是否命中、原因、来源、标签
-- `POST /risk/analyze` → 已上链交易的风险报告(见下一节)
+- `POST /risk/analyze` → 已上链/待签交易的风险报告(见[风险分析文档](docs/risk-analysis.md))
 - `GET /audit` → 内存审计(工具名/事件/数据类别,不含原文)
 
 每个 SSE 事件都带 `trace_id`(等于本轮的 `turn_id`):`/chat` → `tool_request` → `/resume`
 的事件与日志可以用它串起来。
 
-## 交易风险分析(B 线)
+## 交易风险分析
 
-`POST /risk/analyze` 分析一笔**已上链**交易:取证 → 确定性规则 → 报告。规则与报告契约
-不随数据源变化;取证有两种来源,默认离线:
+`POST /risk/analyze` 支持两种输入:已上链交易(`tx_hash`)与待签交易(`unsigned_tx`),
+流程是**取证 → 确定性规则 → 报告**。支持 10 条 EVM 链(`chain_id`),可带 `origin`
+(发起交易的 dApp URL)判断是否钓鱼站。数据缺失时结论是 `unknown`,不会降级成 low;
+服务端不接触私钥、不签名、不发送交易。
 
-| `DID_AI_RISK_SOURCE` | 取证 | 说明 |
-| --- | --- | --- |
-| `fixture`(默认) | `fixtures/risk/` 合成样例 | 离线、可回归,CI 与容器冒烟用 |
-| `rpc` | 公共 JSON-RPC + Blockscout | 多链只读,无需 key,有限流 |
-
-`rpc` 模式只做只读的事:`eth_getTransactionByHash` / `eth_getTransactionReceipt`、
-`eth_getCode` 区分 EOA/合约;解码走三层——**Blockscout 的完整 ABI**(代理会再取实现的 ABI)
-→ **内置选择器** → **4byte 目录兜底函数名**。
-
-授权单独处理:除了看 calldata,还会解析 receipt 里的 `Approval` / `ApprovalForAll` 日志
-(能覆盖 multicall/路由内部的授权),再 `eth_call` 查当前 `allowance` 与 operator 是否为合约,
-证据里同时给出"交易里授了多少"和"现在额度是多少"。permit(EIP-2612 与 DAI 风格)也从
-calldata 识别:`allowed=True` 的 DAI permit 等价于无限额度。**交易模拟还没接**,所以净流出规则会显式降级,
-真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
-
-链由 `DID_AI_RISK_CHAINS` 控制(逗号分隔,默认 `1`),RPC 与元数据默认值在
-[`risk/chains.py`](src/did_ai_agent/risk/chains.py);`GET /risk/chains` 返回当前启用的链
-以及 `has_metadata`(拿不到验证状态时报告会降级)。已内置:
-
-| chain_id | 链 | 元数据 |
-| --- | --- | --- |
-| 1 | Ethereum | Blockscout |
-| 56 / 137 / 42161 / 10 / 8453 / 43114 / 100 / 534352 / 59144 | BSC / Polygon / Arbitrum / Optimism / Base / Avalanche / Gnosis / Scroll / Linea | 未配置(可覆盖) |
-
-BSC/Polygon 等要拿到验证状态,用 `DID_AI_RISK_CHAIN_OVERRIDES` 指向你自己的 Blockscout
-或代理;否则"未验证合约"类规则会显式缺数据,而不是误判。
-
-### 地址情报(危险地址 + 标签)
-
-本地 SQLite 存两类数据:命中**危险地址库** → `critical`;地址**标签**(CEX/协议/代币)只用于展示。
-
-```sh
-uv run python scripts/update_intel.py        # 首次全量,之后按 ETag 增量
-curl -s localhost:8099/risk/intel | jq       # 库状态与上次同步时间
-```
-
-| 来源 | 内容 | 说明 |
-| --- | --- | --- |
-| ScamSniffer `blacklist/address.json` | 2530 个钓鱼地址 | **该仓库地址库自 2024-02 停更**,只作历史黑名单;域名库(35 万+)不进交易分析 |
-| eth-labels `data/json/accounts.json` | 约 11 万条地址标签 | MIT;标签进报告的 `labels` 与证据 |
-| OFAC SDN(`SDN.XML`) | 127 个 EVM 地址 | 官方制裁名单,公共领域;24MB,靠 ETag 跳过重复下载 |
-| Chainalysis 制裁索引 | 185 个地址 | 链上 Oracle 的索引快照,活跃维护;具体许可以上游仓库为准 |
-
-制裁地址命中会走单独规则 `sanctioned-address`(Critical),证据里带 `list` 字段说明是哪个名单,
-不会和"危险对手方"重复报。地址库和制裁库都是 `chain_id=0` 通配所有 EVM 链。
-
-增量更新靠条件请求(ETag):`304` 直接跳过;`200` 时按 `(address, chain_id)` 做行级 diff,
-只写新增/删除/变化。库不存在时服务照常启动,但"危险地址"规则会因缺 `address_intel`
-降级为 `unknown` —— **没查过不等于安全**。数据许可:ScamSniffer 为 GPL-3.0、
-eth-labels 为 MIT,这里只在本机消费、不转售。
-
-**GoPlus(可选,默认关闭)**:本地库没命中的对手方,按地址查
-[GoPlus 恶意地址 API](https://docs.gopluslabs.io/reference/addresscontractusingget_1);
-签名方式 `sha1(app_key + time + app_secret)` 换 Bearer token。结果按地址缓存 24 小时,
-单笔交易最多查 `DID_AI_GOPLUS_MAX_CHECKS`(默认 3)个地址,避免配额被一笔交易吃光。
-官方文档把该接口标注为 **free**,但未公开每日次数。**不配 key 也能匿名调用**(不带
-`Authorization`),实测可用、限流更严,适合验证;生产建议申请 app_key 走签名换 token。
-查询失败时报告会带 `missing: ["goplus"]` 并降级,不会判成安全。`GET /risk/intel` 会显示
-当前是 `anonymous` 还是 `authenticated`。
-
-| 变量 | 默认 | 说明 |
-| --- | --- | --- |
-| `DID_AI_GOPLUS_ENABLED` | `false` | 打开后:有 key 走签名,没 key 走匿名 |
-| `DID_AI_GOPLUS_APP_KEY` / `_APP_SECRET` | 空 | 在 GoPlus 控制台申请 |
-| `DID_AI_GOPLUS_TTL_SECONDS` | `86400` | 地址查询结果缓存时间 |
-| `DID_AI_GOPLUS_MAX_CHECKS` | `3` | 单笔交易最多查几个地址 |
-
-```sh
-# 已上链交易
-curl -s -X POST localhost:8099/risk/analyze \
-  -H 'content-type: application/json' \
-  -d '{"tx_hash": "0xapprove01"}' | jq
-
-# 待签交易(unsignedTx):没有回执/日志,只看 calldata + 当前链上状态
-curl -s -X POST localhost:8099/risk/analyze \
-  -H 'content-type: application/json' \
-  -d '{"chain_id": 1, "unsigned_tx": {"from": "0x…", "to": "0x…", "data": "0x095ea7b3…"}}' | jq
-```
-
-`tx_hash` 与 `unsigned_tx` 必须二选一;待签交易需要 `DID_AI_RISK_SOURCE=rpc`
-(fixture 模式返回 `400 unsigned_requires_rpc`)。待签报告里 `tx_hash` 为 `null`,
-`status` 是 `unsigned`;授权/operator/permit 规则照常生效,但净流出仍因缺模拟而降级。
-
-命令行批量测试用 [`scripts/risk_cli.sh`](scripts/risk_cli.sh):
-
-```sh
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh tx <hash>
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh unsigned-approve
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh unsigned-operator
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh dangerous-address
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh transfer-dangerous
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh approve-dangerous
-BASE=http://127.0.0.1:8099 sh scripts/risk_cli.sh errors
-```
-
-`transfer-dangerous` / `approve-dangerous` / `dangerous-address` 都实际调用
-`POST /risk/analyze`(不是只查情报库),用 Chainalysis 制裁名单里的一个地址(可用
-`DANGEROUS=0x…` 覆盖),预期是 `critical` + `sanctioned-address`;`approve-dangerous` 还会
-叠加一条 `unlimited-approval-eoa`(spender 是普通地址)。只想查库用 `intel-lookup`。这两个命令需要 rpc 源、且本地情报库
-已更新(`scripts/update_intel.py`)。
-
-| 字段 | 说明 |
-| --- | --- |
-| `verdict.level` | `critical` / `high` / `medium` / `low` / `info` / **`unknown`** |
-| `verdict.score` | 0–100,只用于排序,不是概率 |
-| `findings[]` | 每条带 `evidence`、`source`、`remediation`,可自行复核 |
-| `simulation` | 模拟后的资产变化;没有就是 `null` |
-| `labels` | 交易涉及地址的人类可读标签(eth-labels) |
-| `meta` | `rulesVersion`、`toolVersions`、`evaluatedAt`、`missing` |
-
-数据缺失时 `level=unknown`,**不会降级成 low** —— 这是产品底线。外部取证拿不到(超时、限流、
-合约没被索引)同样只会降级,不会变成"没风险"。样例:
-
-| tx_hash | 场景 | 结论 |
-| --- | --- | --- |
-| `0xapprove01` | 无限额度授权给未验证合约 | `high` |
-| `0xdrain01` | 模拟净流出 92% | `high` |
-| `0xswap01` | 正常 swap | `info` |
-| `0xreceipt01` | 缺交易模拟 | `unknown` |
-
-内置八条规则:制裁地址 / 危险对手方(地址情报)/ 无限授权给普通地址 / 无限授权给未验证合约 /
-无限 permit / `setApprovalForAll` 给普通地址 / 与未验证合约交互 / 资产净流出 > 80%;
-规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
-
-无限授权检查的是 **spender**(被授权方),不是 token:真实钓鱼是"USDC 无限授权给未验证/普通地址"。
-token 本身不是合约时(approve 不可能生效)直接跳过。
+数据源与链、地址情报与制裁名单、规则清单、报告字段、命令行测试,见
+[`docs/risk-analysis.md`](docs/risk-analysis.md)。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

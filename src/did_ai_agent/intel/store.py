@@ -22,6 +22,7 @@ from pathlib import Path
 from typing import Any
 
 from ..risk.facts import TxFacts, counterparties
+from ..risk.origin import domain_candidates
 
 _SCHEMA = """
 CREATE TABLE IF NOT EXISTS flags (
@@ -44,6 +45,12 @@ CREATE TABLE IF NOT EXISTS meta (
     etag TEXT,
     fetched_at TEXT,
     items INTEGER NOT NULL DEFAULT 0
+);
+CREATE TABLE IF NOT EXISTS domains (
+    domain TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    source TEXT NOT NULL,
+    PRIMARY KEY (domain, source)
 );
 CREATE TABLE IF NOT EXISTS remote_checks (
     address TEXT NOT NULL,
@@ -71,6 +78,13 @@ class Label:
     chain_id: int
     name: str
     label: str | None
+    source: str
+
+
+@dataclass(frozen=True)
+class DomainFlag:
+    domain: str
+    reason: str
     source: str
 
 
@@ -152,6 +166,32 @@ class IntelStore:
             ).fetchone()
         return Label(*row) if row else None
 
+    def domain_flag(self, domain: str) -> DomainFlag | None:
+        """按 host 的父域名逐级匹配;越具体的域名优先。"""
+        if self._conn is None:
+            return None
+        candidates = domain_candidates(domain)
+        if not candidates:
+            return None
+        placeholders = ", ".join("?" for _ in candidates)
+        with self._lock:
+            row = self._conn.execute(
+                f"""
+                SELECT domain, reason, source FROM domains
+                WHERE domain IN ({placeholders})
+                ORDER BY length(domain) DESC LIMIT 1
+                """,
+                tuple(candidates),
+            ).fetchone()
+        return DomainFlag(*row) if row else None
+
+    def has_domains(self) -> bool:
+        if self._conn is None:
+            return False
+        with self._lock:
+            row = self._conn.execute("SELECT 1 FROM domains LIMIT 1").fetchone()
+        return bool(row)
+
     def enrich(self, facts: TxFacts) -> TxFacts:
         """把情报填进 facts;库不可用时把 `intel_loaded` 标成 False(规则据此降级)。"""
         flags: dict[str, str] = {}
@@ -166,6 +206,15 @@ class IntelStore:
                 label = self.label(address, facts.chain_id)
                 if label:
                     labels[address] = label.name
+        origin_updates: dict[str, Any] = {}
+        if facts.origin_domain:
+            hit = self.domain_flag(facts.origin_domain)
+            origin_updates = {
+                "origin_flagged": hit is not None,
+                "origin_reason": hit.reason if hit else None,
+                "origin_source": hit.source if hit else None,
+                "origin_intel_loaded": self.has_domains(),
+            }
         return facts.model_copy(
             update={
                 "address_flags": flags,
@@ -173,6 +222,7 @@ class IntelStore:
                 "address_labels": labels,
                 "intel_loaded": self._conn is not None,
                 "intel_missing": [] if self._conn is not None else ["address_intel"],
+                **origin_updates,
             }
         )
 
@@ -235,11 +285,13 @@ class IntelStore:
                 "path": self.path,
                 "flags": 0,
                 "labels": 0,
+                "domains": 0,
                 "sources": [],
             }
         with self._lock:
             flags = self._conn.execute("SELECT COUNT(*) FROM flags").fetchone()[0]
             labels = self._conn.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
+            domains = self._conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0]
             rows = self._conn.execute(
                 "SELECT source, etag, fetched_at, items FROM meta ORDER BY source"
             ).fetchall()
@@ -248,6 +300,7 @@ class IntelStore:
             "path": self.path,
             "flags": flags,
             "labels": labels,
+            "domains": domains,
             "sources": [
                 {"source": row[0], "etag": row[1], "fetched_at": row[2], "items": row[3]}
                 for row in rows
@@ -325,6 +378,33 @@ class IntelStore:
             removed=removed + label_removed,
             changed=changed + label_changed,
             items=len(new_flags) + len(new_labels),
+        )
+
+    def sync_domains(self, source: str, domains: list[DomainFlag]) -> SyncStats:
+        if self._conn is None:
+            raise RuntimeError("情报库不可用")
+        new = {item.domain: item.reason for item in domains}
+        with self._lock, self._conn:
+            old = {
+                row[0]: row[1]
+                for row in self._conn.execute(
+                    "SELECT domain, reason FROM domains WHERE source = ?", (source,)
+                )
+            }
+            added = [key for key in new if key not in old]
+            removed = [key for key in old if key not in new]
+            changed = [key for key in new if key in old and old[key] != new[key]]
+            for key in [*added, *changed]:
+                self._conn.execute(
+                    "INSERT OR REPLACE INTO domains (domain, reason, source) VALUES (?, ?, ?)",
+                    (key, new[key], source),
+                )
+            for key in removed:
+                self._conn.execute(
+                    "DELETE FROM domains WHERE domain = ? AND source = ?", (key, source)
+                )
+        return SyncStats(
+            added=len(added), removed=len(removed), changed=len(changed), items=len(new)
         )
 
     @staticmethod

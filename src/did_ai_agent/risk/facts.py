@@ -103,6 +103,14 @@ class TxFacts(BaseModel):
     # 哪些情报来源这次没查成(本地库/GoPlus…),进报告的 meta.missing
     intel_missing: list[str] = Field(default_factory=list)
 
+    # 交易来源(dApp URL/域名)与钓鱼域名库的判定
+    origin: str | None = None
+    origin_domain: str | None = None
+    origin_flagged: bool = False
+    origin_reason: str | None = None
+    origin_source: str | None = None
+    origin_intel_loaded: bool = True
+
 
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 

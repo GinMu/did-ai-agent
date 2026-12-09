@@ -23,7 +23,7 @@ from .facts import (
 )
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.5.0"
+RULES_VERSION = "1.6.0"
 
 # 制裁名单来源:命中这些来源的地址交给专门的规则
 SANCTION_SOURCES = frozenset({"ofac-sanctions", "chainalysis-sanctions"})
@@ -55,6 +55,33 @@ def _is_unlimited(value: Any) -> bool:
         except ValueError:
             return False
     return False
+
+
+def _phishing_origin(facts: TxFacts) -> RuleResult:
+    """交易由已知钓鱼网站发起:页面本身就是攻击面,优先级最高。"""
+    if not facts.origin:
+        return RuleResult()
+    if not facts.origin_intel_loaded:
+        return RuleResult(missing=["domain_intel"])
+    if not facts.origin_flagged:
+        return RuleResult()
+    return RuleResult(
+        findings=[
+            Finding(
+                rule_id="phishing-origin",
+                severity=Severity.CRITICAL,
+                title="交易由已知钓鱼网站发起",
+                evidence={
+                    "origin": facts.origin,
+                    "domain": facts.origin_domain,
+                    "reason": facts.origin_reason,
+                    "list": facts.origin_source,
+                },
+                source="intel:domains",
+                remediation="关闭该页面,不要在钱包里确认;如果已经签名,尽快撤销相关授权",
+            )
+        ]
+    )
 
 
 def _sanctioned_address(facts: TxFacts) -> RuleResult:
@@ -357,6 +384,7 @@ class Rule:
 
 # 顺序固定:报告里的 findings 排序与之一致,保证可复现
 RULES: tuple[Rule, ...] = (
+    Rule(id="phishing-origin", run=_phishing_origin),
     Rule(id="sanctioned-address", run=_sanctioned_address),
     Rule(id="dangerous-counterparty", run=_dangerous_counterparty),
     Rule(id="unlimited-approval-unverified", run=_unlimited_approval),

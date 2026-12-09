@@ -109,6 +109,18 @@ class ReportMeta(BaseModel):
     missing: list[str] = Field(default_factory=list)
 
 
+class OriginReport(BaseModel):
+    """交易来源的判定结果;没传 origin 时为 None。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    url: str
+    domain: str
+    flagged: bool
+    source: str | None = None
+    reason: str | None = None
+
+
 class RiskReport(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -118,6 +130,8 @@ class RiskReport(BaseModel):
     verdict: Verdict
     findings: list[Finding] = Field(default_factory=list)
     simulation: SimulationReport | None = None
+    # 交易来源(钱包传入的 dApp URL/域名)的判定
+    origin: OriginReport | None = None
     # 交易涉及地址的人类可读标签(来自 eth-labels 等情报)
     labels: dict[str, str] = Field(default_factory=dict)
     meta: ReportMeta
@@ -138,8 +152,11 @@ class AnalyzeRequest(BaseModel):
     """`POST /risk/analyze` 的入参:`tx_hash` 与 `unsigned_tx` 二选一。"""
 
     tx_hash: str | None = Field(default=None, min_length=3, max_length=200)
+    # 目前启用的 EVM 链:1/56/137/42161/10/8453/43114/100/534352/59144
     chain_id: int = Field(default=1, ge=1)
     unsigned_tx: UnsignedTx | None = None
+    # 发起这笔交易的 dApp URL 或域名;用于判断是否钓鱼站
+    origin: str | None = Field(default=None, max_length=2048)
 
     @model_validator(mode="after")
     def _exactly_one_source(self) -> AnalyzeRequest:

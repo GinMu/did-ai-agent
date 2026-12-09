@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from did_ai_agent.app import app, build_runtime
 from did_ai_agent.config import Settings
 from did_ai_agent.intel import IntelStore
-from did_ai_agent.intel.store import Flag
+from did_ai_agent.intel.store import DomainFlag, Flag
 from did_ai_agent.risk import UnsignedTx, analyze
 from did_ai_agent.risk.abi import encode_call
 from did_ai_agent.risk.chains import KNOWN_CHAINS
@@ -260,3 +260,44 @@ def test_unsigned_needs_rpc_source(tmp_path):
         app.state.runtime = previous
     assert resp.status_code == 400
     assert resp.json()["error_code"] == "unsigned_requires_rpc"
+
+
+def test_unsigned_on_bsc_with_phishing_origin(tmp_path):
+    db = IntelStore.open(tmp_path / "intel.sqlite", create=True)
+    db.sync_domains(
+        "scamsniffer-domains",
+        [DomainFlag("claim-paws.community", "ScamSniffer 钓鱼域名库", "scamsniffer-domains")],
+    )
+    db.close()
+
+    runtime = _runtime(tmp_path, risk_source="rpc", risk_chains="1,56")
+    runtime.fact_source = RpcSource(
+        {1: KNOWN_CHAINS[1], 56: KNOWN_CHAINS[56]},
+        client=FakeClient(
+            metadata={
+                TOKEN: Response({"is_verified": False, "name": "Fake"}),
+                SPENDER: Response({"is_verified": False, "name": "Spender"}),
+            }
+        ),
+    )
+    previous = app.state.runtime
+    app.state.runtime = runtime
+    try:
+        body = (
+            TestClient(app)
+            .post(
+                "/risk/analyze",
+                json={
+                    "chain_id": 56,
+                    "origin": "https://claim-paws.community/claim",
+                    "unsigned_tx": {"from": SENDER, "to": TOKEN, "data": approve_input()},
+                },
+            )
+            .json()
+        )
+    finally:
+        app.state.runtime = previous
+
+    assert body["chain_id"] == 56
+    assert body["verdict"]["level"] == "critical"
+    assert body["findings"][0]["rule_id"] == "phishing-origin"

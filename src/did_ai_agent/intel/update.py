@@ -25,7 +25,7 @@ from typing import Any, Literal
 
 import httpx
 
-from .store import Flag, IntelStore, Label
+from .store import DomainFlag, Flag, IntelStore, Label
 
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
@@ -38,11 +38,11 @@ class UpdateError(Exception):
 class SourceSpec:
     name: str
     url: str
-    kind: Literal["flags", "labels"]
+    kind: Literal["flags", "labels", "domains"]
     chain_id: int = 0
     reason: str = ""
     # 特殊格式:"" 按 kind 默认(json-list / json-labels)
-    parser: Literal["", "ofac-xml", "chainalysis-index"] = ""
+    parser: Literal["", "ofac-xml", "chainalysis-index", "domain-list"] = ""
 
 
 SCAMSNIFFER_ADDRESSES = SourceSpec(
@@ -57,6 +57,14 @@ ETH_LABELS_ACCOUNTS = SourceSpec(
     name="eth-labels-accounts",
     url="https://raw.githubusercontent.com/dawsbot/eth-labels/v1/data/json/accounts.json",
     kind="labels",
+)
+
+SCAMSNIFFER_DOMAINS = SourceSpec(
+    name="scamsniffer-domains",
+    url="https://raw.githubusercontent.com/scamsniffer/scam-database/main/blacklist/domains.json",
+    kind="domains",
+    reason="ScamSniffer 钓鱼域名库",
+    parser="domain-list",
 )
 
 OFAC_SANCTIONS = SourceSpec(
@@ -85,6 +93,7 @@ SOURCES: tuple[SourceSpec, ...] = (
     ETH_LABELS_ACCOUNTS,
     OFAC_SANCTIONS,
     CHAINALYSIS_SANCTIONS,
+    SCAMSNIFFER_DOMAINS,
 )
 
 
@@ -165,6 +174,25 @@ def parse_chainalysis_index(spec: SourceSpec, payload: Any) -> list[Flag]:
     )
 
 
+_DOMAIN = re.compile(r"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$")
+
+
+def parse_domains(spec: SourceSpec, payload: Any) -> list[DomainFlag]:
+    if not isinstance(payload, list):
+        raise UpdateError(f"{spec.name}:期望字符串数组,拿到 {type(payload).__name__}")
+    domains: set[str] = set()
+    for item in payload:
+        if not isinstance(item, str):
+            continue
+        domain = item.strip().lower().rstrip(".")
+        if len(domain) <= 253 and _DOMAIN.match(domain):
+            domains.add(domain)
+    return sorted(
+        (DomainFlag(domain, spec.reason, spec.name) for domain in domains),
+        key=lambda flag: flag.domain,
+    )
+
+
 def parse_labels(spec: SourceSpec, payload: Any) -> list[Label]:
     if not isinstance(payload, list):
         raise UpdateError(f"{spec.name}:期望对象数组,拿到 {type(payload).__name__}")
@@ -216,6 +244,24 @@ def update_source(
         )
     if response.status_code != 200:
         raise UpdateError(f"{spec.name}:HTTP {response.status_code}")
+    if spec.kind == "domains":
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise UpdateError(f"{spec.name}:响应不是 JSON") from exc
+        domains = parse_domains(spec, payload)
+        stats = store.sync_domains(spec.name, domains)
+        store.set_meta(spec.name, response.headers.get("etag"), stats.items)
+        return UpdateResult(
+            source=spec.name,
+            status="updated",
+            added=stats.added,
+            removed=stats.removed,
+            changed=stats.changed,
+            items=stats.items,
+            etag=response.headers.get("etag"),
+        )
+
     if spec.parser == "ofac-xml":
         flags = parse_ofac_flags(spec, response.text)
         labels = []
