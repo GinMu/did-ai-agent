@@ -6,12 +6,16 @@ import pytest
 
 from did_ai_agent.intel.store import IntelStore
 from did_ai_agent.intel.update import (
+    CHAINALYSIS_SANCTIONS,
     ETH_LABELS_ACCOUNTS,
+    OFAC_SANCTIONS,
     SCAMSNIFFER_ADDRESSES,
     SourceSpec,
     UpdateError,
+    parse_chainalysis_index,
     parse_flags,
     parse_labels,
+    parse_ofac_flags,
     update_all,
     update_source,
 )
@@ -22,11 +26,12 @@ C = "0x" + "33" * 20
 
 
 class Response:
-    def __init__(self, status=200, payload=None, etag=None, json_error=False):
+    def __init__(self, status=200, payload=None, etag=None, json_error=False, text=""):
         self.status_code = status
         self._payload = payload
         self.headers = {"etag": etag} if etag else {}
         self._json_error = json_error
+        self.text = text
 
     def json(self):
         if self._json_error:
@@ -138,6 +143,49 @@ def test_non_json_raises(tmp_path):
     db.close()
 
 
+def _ofac_id(address: str, kind: str = "ETH") -> str:
+    return (
+        f"<id><idType>Digital Currency Address - {kind}</idType><idNumber>{address}</idNumber></id>"
+    )
+
+
+def test_parse_ofac_flags_keeps_only_evm_addresses():
+    xml = (
+        '<sdnList xmlns="https://sanctionslistservice.ofac.treas.gov/api/'
+        'PublicationPreview/exports/XML"><sdnEntry><idList>'
+        + _ofac_id(A)
+        + _ofac_id(B)
+        + _ofac_id("TXYZ123", "TRX")
+        + _ofac_id(A)
+        + "</idList></sdnEntry></sdnList>"
+    )
+    flags = parse_ofac_flags(OFAC_SANCTIONS, xml)
+    assert [flag.address for flag in flags] == [A, B]
+    assert flags[0].source == "ofac-sanctions"
+
+
+def test_parse_chainalysis_index_flattens_blocks():
+    flags = parse_chainalysis_index(
+        CHAINALYSIS_SANCTIONS,
+        [
+            {"blockNum": 1, "addrs": [A, B]},
+            {"blockNum": 2, "addrs": [B, "not-an-address"]},
+        ],
+    )
+    assert [flag.address for flag in flags] == [A, B]
+
+
+def test_ofac_source_reads_xml_text(tmp_path):
+    db = store(tmp_path)
+    xml = "<sdnList><sdnEntry><idList>" + _ofac_id(A) + "</idList></sdnEntry></sdnList>"
+    result = update_source(db, OFAC_SANCTIONS, FakeClient([Response(text=xml, etag="o1")]))
+    assert result.added == 1
+    hit = db.flag(A, 56)
+    assert hit.source == "ofac-sanctions"
+    assert "OFAC" in hit.reason
+    db.close()
+
+
 def test_update_all_covers_every_source(tmp_path):
     db = store(tmp_path)
     client = FakeClient(
@@ -146,7 +194,7 @@ def test_update_all_covers_every_source(tmp_path):
             Response(payload=[{"address": B, "chainId": 1, "nameTag": "Binance"}], etag="l1"),
         ]
     )
-    results = update_all(db, client)
+    results = update_all(db, client, sources=(SCAMSNIFFER_ADDRESSES, ETH_LABELS_ACCOUNTS))
     assert [result.source for result in results] == [
         SCAMSNIFFER_ADDRESSES.name,
         ETH_LABELS_ACCOUNTS.name,

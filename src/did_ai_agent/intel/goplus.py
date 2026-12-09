@@ -169,6 +169,7 @@ class GoPlusIntel:
 
     def enrich(self, facts: TxFacts) -> TxFacts:
         flags = dict(facts.address_flags)
+        flag_sources = dict(facts.address_flag_sources)
         missing = list(facts.intel_missing)
         if not self._store.available:
             return facts
@@ -193,5 +194,12 @@ class GoPlusIntel:
                 self._store.put_remote_check(address, facts.chain_id, SOURCE, reasons, self._ttl)
             if reasons:
                 flags[address] = "GoPlus 标记:" + "、".join(reasons)
+                flag_sources[address] = SOURCE
 
-        return facts.model_copy(update={"address_flags": flags, "intel_missing": missing})
+        return facts.model_copy(
+            update={
+                "address_flags": flags,
+                "address_flag_sources": flag_sources,
+                "intel_missing": missing,
+            }
+        )

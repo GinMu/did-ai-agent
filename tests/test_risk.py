@@ -240,3 +240,22 @@ def test_missing_intel_degrades_without_losing_the_report():
     assert report.verdict.level == "unknown"
     assert report.meta.missing == ["address_intel"]
     assert "无法评估" in report.verdict.summary
+
+
+def test_sanctioned_address_is_reported_by_its_own_rule():
+    report = analyze(
+        facts(
+            to=SPENDER,
+            calls=[],
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            address_flags={SPENDER: "OFAC 制裁名单"},
+            address_flag_sources={SPENDER: "ofac-sanctions"},
+        )
+    )
+    assert report.verdict.level == "critical"
+    ids = [finding.rule_id for finding in report.findings]
+    assert "sanctioned-address" in ids
+    assert "dangerous-counterparty" not in ids  # 同一个地址不重复报两条
+    finding = next(f for f in report.findings if f.rule_id == "sanctioned-address")
+    assert finding.evidence["list"] == "ofac-sanctions"
+    assert finding.evidence["address"] == SPENDER

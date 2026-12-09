@@ -19,6 +19,7 @@
 from __future__ import annotations
 
 import re
+import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -40,6 +41,8 @@ class SourceSpec:
     kind: Literal["flags", "labels"]
     chain_id: int = 0
     reason: str = ""
+    # 特殊格式:"" 按 kind 默认(json-list / json-labels)
+    parser: Literal["", "ofac-xml", "chainalysis-index"] = ""
 
 
 SCAMSNIFFER_ADDRESSES = SourceSpec(
@@ -56,7 +59,33 @@ ETH_LABELS_ACCOUNTS = SourceSpec(
     kind="labels",
 )
 
-SOURCES: tuple[SourceSpec, ...] = (SCAMSNIFFER_ADDRESSES, ETH_LABELS_ACCOUNTS)
+OFAC_SANCTIONS = SourceSpec(
+    name="ofac-sanctions",
+    url="https://sanctionslistservice.ofac.treas.gov/api/PublicationPreview/exports/SDN.XML",
+    kind="flags",
+    chain_id=0,
+    reason="OFAC 制裁名单",
+    parser="ofac-xml",
+)
+
+CHAINALYSIS_SANCTIONS = SourceSpec(
+    name="chainalysis-sanctions",
+    url=(
+        "https://raw.githubusercontent.com/0xsequence/chainalysis/"
+        "master/index/sanctioned_addresses.json"
+    ),
+    kind="flags",
+    chain_id=0,
+    reason="Chainalysis 制裁名单(链上 Oracle 索引)",
+    parser="chainalysis-index",
+)
+
+SOURCES: tuple[SourceSpec, ...] = (
+    SCAMSNIFFER_ADDRESSES,
+    ETH_LABELS_ACCOUNTS,
+    OFAC_SANCTIONS,
+    CHAINALYSIS_SANCTIONS,
+)
 
 
 @dataclass
@@ -91,6 +120,49 @@ def parse_flags(spec: SourceSpec, payload: Any) -> list[Flag]:
         if address:
             flags.append(Flag(address, spec.chain_id, spec.reason, spec.name))
     return flags
+
+
+def parse_ofac_flags(spec: SourceSpec, text: str) -> list[Flag]:
+    """OFAC SDN XML:取所有 `Digital Currency Address` 里的 0x 地址(公共领域)。
+
+    只保留 42 位十六进制地址(EVM);BTC/TRX 等非 EVM 地址在这里没有用。
+    """
+    try:
+        root = ET.fromstring(text)
+    except ET.ParseError as exc:
+        raise UpdateError(f"{spec.name}:XML 解析失败:{exc}") from exc
+    addresses: set[str] = set()
+    for element in root.iter():
+        if not element.tag.endswith("id"):
+            continue
+        fields = {child.tag.rsplit("}", 1)[-1]: (child.text or "").strip() for child in element}
+        if "Digital Currency Address" not in fields.get("idType", ""):
+            continue
+        address = _address(fields.get("idNumber"))
+        if address:
+            addresses.add(address)
+    return sorted(
+        (Flag(address, spec.chain_id, spec.reason, spec.name) for address in addresses),
+        key=lambda flag: flag.address,
+    )
+
+
+def parse_chainalysis_index(spec: SourceSpec, payload: Any) -> list[Flag]:
+    """0xsequence/chainalysis 的索引:`[{blockNum, blockHash, addrs: [...]}]`。"""
+    if not isinstance(payload, list):
+        raise UpdateError(f"{spec.name}:期望数组,拿到 {type(payload).__name__}")
+    addresses: set[str] = set()
+    for block in payload:
+        if not isinstance(block, dict):
+            continue
+        for item in block.get("addrs") or []:
+            address = _address(item)
+            if address:
+                addresses.add(address)
+    return sorted(
+        (Flag(address, spec.chain_id, spec.reason, spec.name) for address in addresses),
+        key=lambda flag: flag.address,
+    )
 
 
 def parse_labels(spec: SourceSpec, payload: Any) -> list[Label]:
@@ -144,15 +216,20 @@ def update_source(
         )
     if response.status_code != 200:
         raise UpdateError(f"{spec.name}:HTTP {response.status_code}")
-    try:
-        payload = response.json()
-    except ValueError as exc:
-        raise UpdateError(f"{spec.name}:响应不是 JSON") from exc
-
-    if spec.kind == "flags":
-        flags, labels = parse_flags(spec, payload), []
+    if spec.parser == "ofac-xml":
+        flags = parse_ofac_flags(spec, response.text)
+        labels = []
     else:
-        flags, labels = [], parse_labels(spec, payload)
+        try:
+            payload = response.json()
+        except ValueError as exc:
+            raise UpdateError(f"{spec.name}:响应不是 JSON") from exc
+        if spec.parser == "chainalysis-index":
+            flags, labels = parse_chainalysis_index(spec, payload), []
+        elif spec.kind == "flags":
+            flags, labels = parse_flags(spec, payload), []
+        else:
+            flags, labels = [], parse_labels(spec, payload)
 
     stats = store.sync_source(spec.name, flags, labels)
     etag = response.headers.get("etag")

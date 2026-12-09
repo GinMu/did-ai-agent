@@ -155,18 +155,21 @@ class IntelStore:
     def enrich(self, facts: TxFacts) -> TxFacts:
         """把情报填进 facts;库不可用时把 `intel_loaded` 标成 False(规则据此降级)。"""
         flags: dict[str, str] = {}
+        flag_sources: dict[str, str] = {}
         labels: dict[str, str] = {}
         if self._conn is not None:
             for address, _role in counterparties(facts):
                 hit = self.flag(address, facts.chain_id)
                 if hit:
                     flags[address] = hit.reason
+                    flag_sources[address] = hit.source
                 label = self.label(address, facts.chain_id)
                 if label:
                     labels[address] = label.name
         return facts.model_copy(
             update={
                 "address_flags": flags,
+                "address_flag_sources": flag_sources,
                 "address_labels": labels,
                 "intel_loaded": self._conn is not None,
                 "intel_missing": [] if self._conn is not None else ["address_intel"],

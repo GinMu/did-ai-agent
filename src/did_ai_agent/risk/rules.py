@@ -23,8 +23,10 @@ from .facts import (
 )
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.3.0"
+RULES_VERSION = "1.4.0"
 
+# 制裁名单来源:命中这些来源的地址交给专门的规则
+SANCTION_SOURCES = frozenset({"ofac-sanctions", "chainalysis-sanctions"})
 # 资产净流出超过这个比例判 High(业务文档第 6 节)
 OUTFLOW_HIGH_RATIO = 0.8
 # 视为"无限授权"的函数
@@ -55,6 +57,34 @@ def _is_unlimited(value: Any) -> bool:
     return False
 
 
+def _sanctioned_address(facts: TxFacts) -> RuleResult:
+    """命中制裁名单:合规风险,单独一条规则(证据里能说清是哪个名单)。"""
+    missing = list(facts.intel_missing)
+    if not facts.intel_loaded and "address_intel" not in missing:
+        missing.append("address_intel")
+    findings: list[Finding] = []
+    for address, role in counterparties(facts):
+        source = facts.address_flag_sources.get(address)
+        if source not in SANCTION_SOURCES:
+            continue
+        findings.append(
+            Finding(
+                rule_id="sanctioned-address",
+                severity=Severity.CRITICAL,
+                title="与制裁名单地址交互",
+                evidence={
+                    "address": address,
+                    "role": role,
+                    "list": source,
+                    "reason": facts.address_flags.get(address),
+                },
+                source="intel:sanctions",
+                remediation="停止操作;涉及制裁名单的交易可能有合规后果,必要时联系合规/法务",
+            )
+        )
+    return RuleResult(findings, missing)
+
+
 def _dangerous_counterparty(facts: TxFacts) -> RuleResult:
     """对手方命中危险地址库:交易对手方本身有问题,优先级最高。"""
     missing = list(facts.intel_missing)
@@ -62,6 +92,8 @@ def _dangerous_counterparty(facts: TxFacts) -> RuleResult:
         missing.append("address_intel")
     findings: list[Finding] = []
     for address, role in counterparties(facts):
+        if facts.address_flag_sources.get(address) in SANCTION_SOURCES:
+            continue  # 制裁由 _sanctioned_address 单独报,避免重复
         reason = facts.address_flags.get(address)
         if not reason:
             continue
@@ -298,6 +330,7 @@ class Rule:
 
 # 顺序固定:报告里的 findings 排序与之一致,保证可复现
 RULES: tuple[Rule, ...] = (
+    Rule(id="sanctioned-address", run=_sanctioned_address),
     Rule(id="dangerous-counterparty", run=_dangerous_counterparty),
     Rule(id="unlimited-approval-unverified", run=_unlimited_approval),
     Rule(id="unlimited-permit", run=_unlimited_permit),

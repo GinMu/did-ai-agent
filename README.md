@@ -225,6 +225,11 @@ curl -s localhost:8099/risk/intel | jq       # 库状态与上次同步时间
 | --- | --- | --- |
 | ScamSniffer `blacklist/address.json` | 2530 个钓鱼地址 | **该仓库地址库自 2024-02 停更**,只作历史黑名单;域名库(35 万+)不进交易分析 |
 | eth-labels `data/json/accounts.json` | 约 11 万条地址标签 | MIT;标签进报告的 `labels` 与证据 |
+| OFAC SDN(`SDN.XML`) | 127 个 EVM 地址 | 官方制裁名单,公共领域;24MB,靠 ETag 跳过重复下载 |
+| Chainalysis 制裁索引 | 185 个地址 | 链上 Oracle 的索引快照,活跃维护;具体许可以上游仓库为准 |
+
+制裁地址命中会走单独规则 `sanctioned-address`(Critical),证据里带 `list` 字段说明是哪个名单,
+不会和"危险对手方"重复报。地址库和制裁库都是 `chain_id=0` 通配所有 EVM 链。
 
 增量更新靠条件请求(ETag):`304` 直接跳过;`200` 时按 `(address, chain_id)` 做行级 diff,
 只写新增/删除/变化。库不存在时服务照常启动,但"危险地址"规则会因缺 `address_intel`
@@ -272,7 +277,7 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `0xswap01` | 正常 swap | `info` |
 | `0xreceipt01` | 缺交易模拟 | `unknown` |
 
-内置六条规则:危险对手方(地址情报)/ 无限授权给未验证合约 / 无限 permit /
+内置七条规则:制裁地址 / 危险对手方(地址情报)/ 无限授权给未验证合约 / 无限 permit /
 `setApprovalForAll` 给普通地址 / 与未验证合约交互 / 资产净流出 > 80%;
 规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
 

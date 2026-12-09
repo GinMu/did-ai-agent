@@ -93,6 +93,8 @@ class TxFacts(BaseModel):
     # 地址情报(由 IntelStore 在 analyze 之前填充)
     # 地址 → 命中原因(危险地址)
     address_flags: dict[str, str] = Field(default_factory=dict)
+    # 地址 → 命中来源(ofac-sanctions / chainalysis-sanctions / goplus …),决定用哪条规则
+    address_flag_sources: dict[str, str] = Field(default_factory=dict)
     # 地址 → 人类可读标签(CEX/协议/代币名)
     address_labels: dict[str, str] = Field(default_factory=dict)
     # False 表示本地情报库不可用:此时"没命中"不能当作"安全",规则会降级

@@ -149,3 +149,27 @@ def test_chains_endpoint_reflects_configuration():
     ids = [chain["chain_id"] for chain in body["chains"]]
     assert ids == [1, 56]
     assert next(c for c in body["chains"] if c["chain_id"] == 56)["has_metadata"] is False
+
+
+def test_sanctions_list_hit_uses_sanctioned_rule(tmp_path):
+    router = "0x4444444444444444444444444444444444444444"
+    db_path = tmp_path / "intel.sqlite"
+    db = IntelStore.open(db_path, create=True)
+    db.sync_source(
+        "ofac-sanctions",
+        [Flag(router, 0, "OFAC 制裁名单", "ofac-sanctions")],
+        [],
+    )
+    db.close()
+
+    previous = app.state.runtime
+    app.state.runtime = _runtime(intel_db=str(db_path))
+    try:
+        body = _analyze("0xswap01").json()
+    finally:
+        app.state.runtime = previous
+
+    assert body["verdict"]["level"] == "critical"
+    finding = body["findings"][0]
+    assert finding["rule_id"] == "sanctioned-address"
+    assert finding["evidence"]["list"] == "ofac-sanctions"

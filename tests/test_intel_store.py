@@ -80,6 +80,7 @@ def test_enrich_fills_flags_labels_and_loaded(tmp_path):
     )
     assert enriched.intel_loaded is True
     assert enriched.address_flags[RECIPIENT] == "钓鱼收款地址"
+    assert enriched.address_flag_sources[RECIPIENT] == "test"
     assert enriched.address_flags[SPENDER] == "钓鱼 spender"
     assert enriched.address_labels[TOKEN] == "USDC"
     db.close()
