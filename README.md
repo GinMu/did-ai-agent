@@ -277,9 +277,12 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `0xswap01` | 正常 swap | `info` |
 | `0xreceipt01` | 缺交易模拟 | `unknown` |
 
-内置七条规则:制裁地址 / 危险对手方(地址情报)/ 无限授权给未验证合约 / 无限 permit /
-`setApprovalForAll` 给普通地址 / 与未验证合约交互 / 资产净流出 > 80%;
+内置八条规则:制裁地址 / 危险对手方(地址情报)/ 无限授权给普通地址 / 无限授权给未验证合约 /
+无限 permit / `setApprovalForAll` 给普通地址 / 与未验证合约交互 / 资产净流出 > 80%;
 规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
+
+无限授权检查的是 **spender**(被授权方),不是 token:真实钓鱼是"USDC 无限授权给未验证/普通地址"。
+token 本身不是合约时(approve 不可能生效)直接跳过。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

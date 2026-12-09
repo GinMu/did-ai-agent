@@ -103,6 +103,10 @@ class RpcSource:
             approval.current_allowance = self._allowance(
                 chain, approval.token, approval.owner, approval.spender
             )
+            spender = approval.spender.lower()
+            # 无限授权规则检查的是 spender:拿它的 code/验证状态
+            if spender not in contracts:
+                contracts[spender] = self._contract_info(chain, spender)
         for operator_approval in operator_approvals:
             operator_approval.operator_is_contract = self._is_contract(
                 chain, operator_approval.operator

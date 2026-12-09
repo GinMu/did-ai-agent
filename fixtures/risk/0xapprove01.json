@@ -21,6 +21,12 @@
       "address": "0x1111111111111111111111111111111111111111",
       "name": "Fake USDC",
       "verified": false
+    },
+    "0x2222222222222222222222222222222222222222": {
+      "address": "0x2222222222222222222222222222222222222222",
+      "name": "Unknown Spender",
+      "is_contract": true,
+      "verified": false
     }
   },
   "simulation": {

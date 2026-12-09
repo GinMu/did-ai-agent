@@ -23,7 +23,7 @@ from .facts import (
 )
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.4.0"
+RULES_VERSION = "1.5.0"
 
 # 制裁名单来源:命中这些来源的地址交给专门的规则
 SANCTION_SOURCES = frozenset({"ofac-sanctions", "chainalysis-sanctions"})
@@ -164,6 +164,11 @@ def _approval_list(facts: TxFacts) -> list[ApprovalFact]:
 
 
 def _unlimited_approval(facts: TxFacts) -> RuleResult:
+    """无限授权看的是 **spender**,不是 token。
+
+    真实钓鱼是"USDC 无限授权给一个未验证/普通地址的 spender";token 本身往往是已验证的。
+    所以这里按 spender 分三种:普通地址 → High;未验证合约 → High;已验证合约 → 不报。
+    """
     findings: list[Finding] = []
     missing: list[str] = []
     for approval in _approval_list(facts):
@@ -171,13 +176,35 @@ def _unlimited_approval(facts: TxFacts) -> RuleResult:
             continue  # permit 有单独规则,避免重复报
         if not _is_unlimited(approval.amount):
             continue
-        contract = facts.contracts.get(approval.token.lower())
-        if contract is not None and contract.is_contract is False:
-            continue  # 目标是普通地址:没有"合约验证"这回事
-        if contract is None or contract.verified is None:
-            missing.append("contract_verification")
+
+        token = facts.contracts.get(approval.token.lower())
+        if token is not None and token.is_contract is False:
+            continue  # token 本身不是合约,approve 不可能生效
+
+        spender = facts.contracts.get(approval.spender.lower())
+        if spender is None or spender.verified is None:
+            if spender is not None and spender.is_contract is False:
+                findings.append(
+                    Finding(
+                        rule_id="unlimited-approval-eoa",
+                        severity=Severity.HIGH,
+                        title="向普通地址授予无限额度",
+                        evidence={
+                            "token": approval.token,
+                            "tokenName": token.name if token else None,
+                            "spender": approval.spender,
+                            "amount": "unlimited",
+                            "source": approval.source,
+                            "currentAllowance": approval.current_allowance,
+                        },
+                        source="calldata/logs+code",
+                        remediation="把额度改为本次实际用量;普通地址不需要无限授权",
+                    )
+                )
+            else:
+                missing.append("contract_verification")
             continue
-        if contract.verified:
+        if spender.verified:
             continue
         findings.append(
             Finding(
@@ -185,10 +212,10 @@ def _unlimited_approval(facts: TxFacts) -> RuleResult:
                 severity=Severity.HIGH,
                 title="向未验证合约授予无限额度",
                 evidence={
-                    "token": contract.address,
-                    "tokenName": contract.name,
-                    "verified": contract.verified,
+                    "token": approval.token,
+                    "tokenName": token.name if token else None,
                     "spender": approval.spender,
+                    "verified": False,
                     "amount": "unlimited",
                     "source": approval.source,
                     "currentAllowance": approval.current_allowance,

@@ -45,7 +45,10 @@ def test_unlimited_approval_to_unverified_contract_is_high():
     report = analyze(
         facts(
             calls=[approve()],
-            contracts={TOKEN: {"address": TOKEN, "name": "Fake USDC", "verified": False}},
+            contracts={
+                TOKEN: {"address": TOKEN, "name": "Fake USDC", "verified": False},
+                SPENDER: {"address": SPENDER, "is_contract": True, "verified": False},
+            },
         )
     )
     assert report.verdict.level == "high"
@@ -63,7 +66,10 @@ def test_unlimited_approval_to_verified_contract_is_not_flagged():
     report = analyze(
         facts(
             calls=[approve()],
-            contracts={TOKEN: {"address": TOKEN, "verified": True}},
+            contracts={
+                TOKEN: {"address": TOKEN, "verified": True},
+                SPENDER: {"address": SPENDER, "is_contract": True, "verified": True},
+            },
             simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 1000.0},
         )
     )
@@ -85,7 +91,10 @@ def test_semantic_unlimited_amount_is_recognised():
     report = analyze(
         facts(
             calls=[approve(amount="unlimited")],
-            contracts={TOKEN: {"address": TOKEN, "verified": False}},
+            contracts={
+                TOKEN: {"address": TOKEN, "verified": False},
+                SPENDER: {"address": SPENDER, "is_contract": True, "verified": False},
+            },
         )
     )
     assert report.findings[0].rule_id == "unlimited-approval-unverified"
@@ -259,3 +268,35 @@ def test_sanctioned_address_is_reported_by_its_own_rule():
     finding = next(f for f in report.findings if f.rule_id == "sanctioned-address")
     assert finding.evidence["list"] == "ofac-sanctions"
     assert finding.evidence["address"] == SPENDER
+
+
+def test_unlimited_approval_to_eoa_spender_is_high():
+    report = analyze(
+        facts(
+            calls=[approve()],
+            contracts={
+                TOKEN: {"address": TOKEN, "verified": True},
+                SPENDER: {"address": SPENDER, "is_contract": False},
+            },
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+        )
+    )
+    assert report.verdict.level == "high"
+    finding = next(f for f in report.findings if f.rule_id == "unlimited-approval-eoa")
+    assert finding.evidence["spender"] == SPENDER
+    assert finding.evidence["amount"] == "unlimited"
+
+
+def test_approve_on_non_contract_token_is_ignored():
+    report = analyze(
+        facts(
+            calls=[approve()],
+            contracts={
+                TOKEN: {"address": TOKEN, "is_contract": False},
+                SPENDER: {"address": SPENDER, "is_contract": False},
+            },
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+        )
+    )
+    assert report.findings == []
+    assert report.verdict.level == "info"

@@ -159,7 +159,10 @@ def test_log_approval_is_extracted_with_current_allowance():
             **tx(logs=[approval_log(SENDER, SPENDER, MAX_UINT)]),
             "eth_call": allowance_hex(),
         },
-        metadata={TOKEN: Response({"is_verified": False, "name": "Fake Token"})},
+        metadata={
+            TOKEN: Response({"is_verified": False, "name": "Fake Token"}),
+            SPENDER: Response({"is_verified": False, "name": "Unknown Spender"}),
+        },
     )
     facts = source(client).fetch(TX, 1)
 
@@ -226,7 +229,8 @@ def test_calldata_approval_with_underscore_abi_names():
     client = FakeClient(
         rpc={**tx(data=data), "eth_call": allowance_hex()},
         metadata={
-            TOKEN: Response({"is_verified": False, "name": "Token", "abi": APPROVE_ABI_UNDERSCORE})
+            TOKEN: Response({"is_verified": False, "name": "Token", "abi": APPROVE_ABI_UNDERSCORE}),
+            SPENDER: Response({"is_verified": False, "name": "Unknown Spender"}),
         },
     )
     facts = source(client).fetch(TX, 1)

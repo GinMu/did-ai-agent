@@ -76,7 +76,10 @@ def rpc_client(*, code="0x6080", verified=False, status="0x1", to=TOKEN, data=No
             "eth_getTransactionReceipt": {"status": status},
             "eth_getCode": code,
         },
-        metadata={TOKEN: Response({"is_verified": verified, "name": "Fake USDC"})},
+        metadata={
+            TOKEN: Response({"is_verified": verified, "name": "Fake USDC"}),
+            SPENDER: Response({"is_verified": False, "name": "Unknown Spender"}),
+        },
     )
 
 
