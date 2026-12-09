@@ -235,3 +235,141 @@ def test_calldata_approval_with_underscore_abi_names():
     assert facts.approvals[0].amount == str(MAX_UINT)
     assert analyze(facts).verdict.level == "high"
 
+
+OPERATOR = "0x7777777777777777777777777777777777777777"
+MARKET = "0x8888888888888888888888888888888888888888"
+APPROVAL_FOR_ALL_TOPIC = "0x17307eab39ab6107e8899845ad3d59bd9653f200f220920489ca2b5937696c31"
+
+SET_APPROVAL_ABI = [
+    {
+        "type": "function",
+        "name": "setApprovalForAll",
+        "inputs": [
+            {"name": "operator", "type": "address"},
+            {"name": "approved", "type": "bool"},
+        ],
+        "outputs": [],
+    }
+]
+PERMIT_ABI = [
+    {
+        "type": "function",
+        "name": "permit",
+        "inputs": [
+            {"name": "owner", "type": "address"},
+            {"name": "spender", "type": "address"},
+            {"name": "value", "type": "uint256"},
+            {"name": "deadline", "type": "uint256"},
+            {"name": "v", "type": "uint8"},
+            {"name": "r", "type": "bytes32"},
+            {"name": "s", "type": "bytes32"},
+        ],
+        "outputs": [],
+    }
+]
+DAI_PERMIT_ABI = [
+    {
+        "type": "function",
+        "name": "permit",
+        "inputs": [
+            {"name": "holder", "type": "address"},
+            {"name": "spender", "type": "address"},
+            {"name": "nonce", "type": "uint256"},
+            {"name": "expiry", "type": "uint256"},
+            {"name": "allowed", "type": "bool"},
+            {"name": "v", "type": "uint8"},
+            {"name": "r", "type": "bytes32"},
+            {"name": "s", "type": "bytes32"},
+        ],
+        "outputs": [],
+    }
+]
+
+
+def operator_log(owner: str, operator: str, token: str = TOKEN) -> dict:
+    return {
+        "address": token,
+        "topics": [
+            APPROVAL_FOR_ALL_TOPIC,
+            "0x" + "0" * 24 + owner[2:].lower(),
+            "0x" + "0" * 24 + operator[2:].lower(),
+        ],
+        "data": "0x" + format(1, "x").rjust(64, "0"),
+    }
+
+
+def test_set_approval_for_all_to_eoa_is_high():
+    data = encode_call("setApprovalForAll(address,bool)", ["address", "bool"], [OPERATOR, True])
+    client = FakeClient(
+        rpc=tx(data=data),
+        metadata={TOKEN: Response({"is_verified": True, "name": "NFT", "abi": SET_APPROVAL_ABI})},
+        codes={OPERATOR: "0x"},
+    )
+    facts = source(client).fetch(TX, 1)
+    assert facts.operator_approvals[0].operator == OPERATOR
+    assert facts.operator_approvals[0].operator_is_contract is False
+
+    report = analyze(facts)
+    assert report.verdict.level == "high"
+    finding = next(f for f in report.findings if f.rule_id == "operator-approval-eoa")
+    assert finding.severity == "high"
+    assert finding.evidence["operator"] == OPERATOR
+
+
+def test_approval_for_all_log_to_market_contract_is_not_flagged():
+    client = FakeClient(
+        rpc={**tx(logs=[operator_log(SENDER, MARKET)]), "eth_call": allowance_hex()},
+        metadata={TOKEN: Response({"is_verified": True, "name": "NFT"})},
+        codes={MARKET: "0x6080"},
+    )
+    facts = source(client).fetch(TX, 1)
+    assert facts.operator_approvals[0].source == "log"
+    assert facts.operator_approvals[0].operator_is_contract is True
+    assert all(finding.rule_id != "operator-approval-eoa" for finding in analyze(facts).findings)
+
+
+def test_unlimited_permit_is_high_even_for_verified_token():
+    data = encode_call(
+        "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)",
+        ["address", "address", "uint256", "uint256", "uint8", "bytes32", "bytes32"],
+        [SENDER, SPENDER, MAX_UINT, 0, 0, b"\x00" * 32, b"\x00" * 32],
+    )
+    client = FakeClient(
+        rpc={**tx(data=data), "eth_call": allowance_hex()},
+        metadata={TOKEN: Response({"is_verified": True, "name": "USDC", "abi": PERMIT_ABI})},
+    )
+    facts = source(client).fetch(TX, 1)
+    assert facts.approvals[0].source == "permit"
+    assert facts.approvals[0].amount == str(MAX_UINT)
+
+    report = analyze(facts)
+    assert report.verdict.level == "high"
+    assert any(finding.rule_id == "unlimited-permit" for finding in report.findings)
+
+
+def test_dai_permit_allowed_true_means_unlimited():
+    data = encode_call(
+        "permit(address,address,uint256,uint256,bool,uint8,bytes32,bytes32)",
+        ["address", "address", "uint256", "uint256", "bool", "uint8", "bytes32", "bytes32"],
+        [SENDER, SPENDER, 0, 0, True, 0, b"\x00" * 32, b"\x00" * 32],
+    )
+    client = FakeClient(
+        rpc={**tx(data=data), "eth_call": allowance_hex()},
+        metadata={TOKEN: Response({"is_verified": True, "name": "DAI", "abi": DAI_PERMIT_ABI})},
+    )
+    facts = source(client).fetch(TX, 1)
+    assert facts.approvals[0].amount == str(MAX_UINT)
+
+
+def test_finite_permit_is_not_flagged():
+    data = encode_call(
+        "permit(address,address,uint256,uint256,uint8,bytes32,bytes32)",
+        ["address", "address", "uint256", "uint256", "uint8", "bytes32", "bytes32"],
+        [SENDER, SPENDER, 100, 0, 0, b"\x00" * 32, b"\x00" * 32],
+    )
+    client = FakeClient(
+        rpc={**tx(data=data), "eth_call": allowance_hex(100)},
+        metadata={TOKEN: Response({"is_verified": True, "name": "USDC", "abi": PERMIT_ABI})},
+    )
+    facts = source(client).fetch(TX, 1)
+    assert all(finding.rule_id != "unlimited-permit" for finding in analyze(facts).findings)

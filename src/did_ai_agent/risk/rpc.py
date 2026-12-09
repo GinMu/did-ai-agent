@@ -24,9 +24,11 @@ import httpx
 from .abi import decode_input, decode_with_abi, encode_call
 from .chains import ChainConfig, get_chain
 from .facts import (
+    MAX_UINT256,
     ApprovalFact,
     ContractInfo,
     DecodedCall,
+    OperatorApproval,
     TxFacts,
     approval_amount,
     approval_spender,
@@ -61,6 +63,7 @@ class RpcSource:
         self._fourbyte = fourbyte
         self._meta_cache: dict[tuple[int, str], dict[str, Any]] = {}
         self._abi_cache: dict[tuple[int, str], list[dict[str, Any]]] = {}
+        self._code_cache: dict[tuple[int, str], str | None] = {}
 
     # ── 对外 ────────────────────────────────────────────────────────────
     def fetch(self, tx_hash: str, chain_id: int) -> TxFacts:
@@ -78,6 +81,7 @@ class RpcSource:
         calls: list[DecodedCall] = []
         contracts: dict[str, ContractInfo] = {}
         approvals: list[ApprovalFact] = []
+        operator_approvals: list[OperatorApproval] = []
 
         if to:
             abi = self._abi_for(chain, to)
@@ -87,12 +91,21 @@ class RpcSource:
             approval = self._approval_from_call(to, sender, function, args)
             if approval is not None:
                 approvals.append(approval)
+            operator = self._operator_from_call(to, sender, function, args)
+            if operator is not None:
+                operator_approvals.append(operator)
 
         approvals.extend(self._approvals_from_logs(receipt, sender))
+        operator_approvals.extend(self._operator_approvals_from_logs(receipt, sender))
         approvals = self._dedupe_approvals(approvals)
+        operator_approvals = self._dedupe_operators(operator_approvals)
         for approval in approvals:
             approval.current_allowance = self._allowance(
                 chain, approval.token, approval.owner, approval.spender
+            )
+        for operator_approval in operator_approvals:
+            operator_approval.operator_is_contract = self._is_contract(
+                chain, operator_approval.operator
             )
 
         status = "success"
@@ -110,6 +123,7 @@ class RpcSource:
             calls=calls,
             contracts=contracts,
             approvals=approvals,
+            operator_approvals=operator_approvals,
             simulation=None,
             tool_versions={
                 "rpc": _host(chain.rpc_url),
@@ -142,7 +156,23 @@ class RpcSource:
     def _approval_from_call(
         self, token: str, owner: str, function: str | None, args: dict[str, Any]
     ) -> ApprovalFact | None:
-        if (function or "").lower() not in _APPROVAL_FUNCTIONS:
+        name = (function or "").lower()
+        if name == "permit":
+            spender = approval_spender(args)
+            amount = approval_amount(args)
+            if amount is None and args.get("allowed") is True:
+                # DAI 风格的 permit:allowed=True 等价于无限额度
+                amount = MAX_UINT256
+            if not spender or amount is None:
+                return None
+            return ApprovalFact(
+                token=token,
+                owner=owner,
+                spender=str(spender).lower(),
+                amount=str(amount),
+                source="permit",
+            )
+        if name not in _APPROVAL_FUNCTIONS:
             return None
         spender = approval_spender(args)
         amount = approval_amount(args)
@@ -153,6 +183,23 @@ class RpcSource:
             owner=owner,
             spender=str(spender).lower(),
             amount=str(amount),
+            source="calldata",
+        )
+
+    def _operator_from_call(
+        self, token: str, owner: str, function: str | None, args: dict[str, Any]
+    ) -> OperatorApproval | None:
+        if (function or "").lower() != "setapprovalforall":
+            return None
+        operator = args.get("operator") or args.get("_operator")
+        approved = args.get("approved")
+        if not operator or approved is None:
+            return None
+        return OperatorApproval(
+            token=token,
+            owner=owner,
+            operator=str(operator).lower(),
+            approved=bool(approved),
             source="calldata",
         )
 
@@ -183,6 +230,50 @@ class RpcSource:
                 )
             )
         return approvals
+
+    @staticmethod
+    def _operator_approvals_from_logs(
+        receipt: dict[str, Any], sender: str
+    ) -> list[OperatorApproval]:
+        approvals: list[OperatorApproval] = []
+        for log in receipt.get("logs") or []:
+            topics = [str(topic).lower() for topic in log.get("topics") or []]
+            if len(topics) < 3 or topics[0] != APPROVAL_FOR_ALL_TOPIC:
+                continue
+            owner = "0x" + topics[1][-40:]
+            if owner != sender:
+                continue
+            token = str(log.get("address") or "").lower()
+            if not token:
+                continue
+            try:
+                approved = int(str(log.get("data") or "0x0"), 16) != 0
+            except ValueError:
+                continue
+            approvals.append(
+                OperatorApproval(
+                    token=token,
+                    owner=owner,
+                    operator="0x" + topics[2][-40:],
+                    approved=approved,
+                    source="log",
+                )
+            )
+        return approvals
+
+    @staticmethod
+    def _dedupe_operators(
+        approvals: list[OperatorApproval],
+    ) -> list[OperatorApproval]:
+        seen: set[tuple[str, str]] = set()
+        unique: list[OperatorApproval] = []
+        for approval in approvals:
+            key = (approval.token, approval.operator)
+            if key in seen:
+                continue
+            seen.add(key)
+            unique.append(approval)
+        return unique
 
     @staticmethod
     def _dedupe_approvals(approvals: list[ApprovalFact]) -> list[ApprovalFact]:
@@ -227,6 +318,20 @@ class RpcSource:
             return str(int(result, 16))
         except ValueError:
             return None
+
+    def _is_contract(self, chain: ChainConfig, address: str) -> bool | None:
+        key = (chain.chain_id, address)
+        if key in self._code_cache:
+            code = self._code_cache[key]
+        else:
+            try:
+                code = self._rpc(chain, "eth_getCode", [address, "latest"])
+            except SourceUnavailable:
+                code = None
+            self._code_cache[key] = code
+        if code is None:
+            return None
+        return code not in {"0x", "0x0"}
 
     # ── 合约元数据与 ABI ────────────────────────────────────────────────
     def _contract_info(self, chain: ChainConfig, address: str) -> ContractInfo:

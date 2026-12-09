@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .facts import (
+    MAX_UINT256,
     ApprovalFact,
+    OperatorApproval,
     TxFacts,
     approval_amount,
     approval_spender,
@@ -21,10 +23,7 @@ from .facts import (
 )
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.2.0"
-
-# uint256 上限:approve 常见写法是 2**256-1
-MAX_UINT256 = 2**256 - 1
+RULES_VERSION = "1.3.0"
 
 # 资产净流出超过这个比例判 High(业务文档第 6 节)
 OUTFLOW_HIGH_RATIO = 0.8
@@ -106,6 +105,18 @@ def _approvals_from_calls(facts: TxFacts) -> list[ApprovalFact]:
     return approvals
 
 
+def _operator_list(facts: TxFacts) -> list[OperatorApproval]:
+    seen: set[tuple[str, str]] = set()
+    unique: list[OperatorApproval] = []
+    for approval in facts.operator_approvals:
+        key = (approval.token.lower(), approval.operator.lower())
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(approval)
+    return unique
+
+
 def _approval_list(facts: TxFacts) -> list[ApprovalFact]:
     """优先用取证层给的授权(receipt 日志更全),去重后返回。"""
     approvals = list(facts.approvals) or _approvals_from_calls(facts)
@@ -124,6 +135,8 @@ def _unlimited_approval(facts: TxFacts) -> RuleResult:
     findings: list[Finding] = []
     missing: list[str] = []
     for approval in _approval_list(facts):
+        if approval.source == "permit":
+            continue  # permit 有单独规则,避免重复报
         if not _is_unlimited(approval.amount):
             continue
         contract = facts.contracts.get(approval.token.lower())
@@ -150,6 +163,57 @@ def _unlimited_approval(facts: TxFacts) -> RuleResult:
                 },
                 source="calldata/logs+metadata",
                 remediation="把额度改为本次实际用量;或在钱包里撤销该授权",
+            )
+        )
+    return RuleResult(findings, missing)
+
+
+def _unlimited_permit(facts: TxFacts) -> RuleResult:
+    findings: list[Finding] = []
+    for approval in _approval_list(facts):
+        if approval.source != "permit" or not _is_unlimited(approval.amount):
+            continue
+        findings.append(
+            Finding(
+                rule_id="unlimited-permit",
+                severity=Severity.HIGH,
+                title="签署了无限额度的 permit 授权",
+                evidence={
+                    "token": approval.token,
+                    "spender": approval.spender,
+                    "amount": "unlimited",
+                    "currentAllowance": approval.current_allowance,
+                },
+                source="calldata",
+                remediation="改成只授权本次需要的数量;已签名无法撤销,只能再发一笔授权覆盖",
+            )
+        )
+    return RuleResult(findings)
+
+
+def _operator_approval(facts: TxFacts) -> RuleResult:
+    findings: list[Finding] = []
+    missing: list[str] = []
+    for approval in _operator_list(facts):
+        if not approval.approved:
+            continue
+        if approval.operator_is_contract is None:
+            missing.append("operator_code")
+            continue
+        if approval.operator_is_contract:
+            continue  # 授权给市场合约很常见,先不报
+        findings.append(
+            Finding(
+                rule_id="operator-approval-eoa",
+                severity=Severity.HIGH,
+                title="把全部 NFT 授权给了普通地址",
+                evidence={
+                    "token": approval.token,
+                    "operator": approval.operator,
+                    "source": approval.source,
+                },
+                source="calldata/logs",
+                remediation="取消该 operator 授权(setApprovalForAll(false)),只授权给可信市场合约",
             )
         )
     return RuleResult(findings, missing)
@@ -236,6 +300,8 @@ class Rule:
 RULES: tuple[Rule, ...] = (
     Rule(id="dangerous-counterparty", run=_dangerous_counterparty),
     Rule(id="unlimited-approval-unverified", run=_unlimited_approval),
+    Rule(id="unlimited-permit", run=_unlimited_permit),
+    Rule(id="operator-approval-eoa", run=_operator_approval),
     Rule(id="unverified-contract", run=_unverified_contract),
     Rule(id="asset-net-outflow", run=_net_outflow),
 )

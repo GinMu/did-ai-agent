@@ -30,6 +30,9 @@ MISSING_LABELS = {
     "contract_verification": "合约验证状态",
     "portfolio_value": "资产总额",
     "asset_prices": "资产价格",
+    "address_intel": "地址情报",
+    "goplus": "GoPlus 情报",
+    "operator_code": "operator 地址类型",
 }
 
 

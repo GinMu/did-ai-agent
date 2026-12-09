@@ -224,9 +224,10 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 | 地址情报(危险地址 + 标签,ETag 增量) | `src/did_ai_agent/intel/`、`scripts/update_intel.py` |
 | GoPlus 恶意地址查询(可选,按地址缓存) | `src/did_ai_agent/intel/goplus.py` |
 | 完整 ABI/4byte 解码 + Approval 日志 + 额度查询 | `risk/abi.py`、`risk/rpc.py`、`risk/rules.py` |
+| `setApprovalForAll` / permit(含 DAI allowed)识别 | `risk/rpc.py`、`risk/rules.py` |
 | `POST /risk/analyze` | `src/did_ai_agent/app.py` |
 
-下一步:交易模拟(Tenderly 或自建 fork)→ 完整 ABI/4byte 解码 → 情报库;
+下一步:交易模拟(Tenderly 或自建 fork)→ 仍在更新的地址情报(制裁名单 / SlowMist 深查);
 BSC/Polygon 的元数据源(Blockscout/代理)接上之前,这些链的"未验证合约"规则只会降级。把外部字段喂给
 模型之前要先解冻 W7(不可信字段的信封与白名单);模拟供应商的选型见业务文档 B2。
 

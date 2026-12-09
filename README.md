@@ -194,9 +194,10 @@ data: {"type":"done"}
 `eth_getCode` 区分 EOA/合约;解码走三层——**Blockscout 的完整 ABI**(代理会再取实现的 ABI)
 → **内置选择器** → **4byte 目录兜底函数名**。
 
-授权单独处理:除了看 calldata,还会解析 receipt 里的 `Approval` 日志(能覆盖 multicall/
-路由内部的授权),再 `eth_call` 查当前 `allowance`,证据里同时给出"交易里授了多少"和
-"现在额度是多少"。**交易模拟还没接**,所以净流出规则会显式降级,
+授权单独处理:除了看 calldata,还会解析 receipt 里的 `Approval` / `ApprovalForAll` 日志
+(能覆盖 multicall/路由内部的授权),再 `eth_call` 查当前 `allowance` 与 operator 是否为合约,
+证据里同时给出"交易里授了多少"和"现在额度是多少"。permit(EIP-2612 与 DAI 风格)也从
+calldata 识别:`allowed=True` 的 DAI permit 等价于无限额度。**交易模拟还没接**,所以净流出规则会显式降级,
 真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
 
 链由 `DID_AI_RISK_CHAINS` 控制(逗号分隔,默认 `1`),RPC 与元数据默认值在
@@ -271,8 +272,9 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `0xswap01` | 正常 swap | `info` |
 | `0xreceipt01` | 缺交易模拟 | `unknown` |
 
-内置四条规则:危险对手方(钓鱼地址库)/ 无限授权给未验证合约 / 与未验证合约交互 /
-资产净流出 > 80%;规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
+内置六条规则:危险对手方(地址情报)/ 无限授权给未验证合约 / 无限 permit /
+`setApprovalForAll` 给普通地址 / 与未验证合约交互 / 资产净流出 > 80%;
+规则版本在 `risk.rules.RULES_VERSION`,改阈值或加规则都要升版本。
 
 ## 工具(白名单;`query_knowledge` 由服务端执行,其余交给钱包)
 

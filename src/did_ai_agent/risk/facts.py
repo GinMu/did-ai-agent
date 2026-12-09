@@ -52,8 +52,22 @@ class ApprovalFact(BaseModel):
     owner: str
     spender: str
     amount: str
-    source: Literal["calldata", "log"] = "calldata"
+    source: Literal["calldata", "log", "permit"] = "calldata"
     current_allowance: str | None = None
+
+
+class OperatorApproval(BaseModel):
+    """ERC-721/1155 的 setApprovalForAll:把「全部 NFT」交给一个 operator。"""
+
+    model_config = ConfigDict(extra="forbid")
+
+    token: str
+    owner: str
+    operator: str
+    approved: bool
+    source: Literal["calldata", "log"] = "calldata"
+    # None = 没查到;False = 普通地址(EOA),这是真正危险的情况
+    operator_is_contract: bool | None = None
 
 
 class TxFacts(BaseModel):
@@ -69,6 +83,7 @@ class TxFacts(BaseModel):
     value_wei: str = "0"
     calls: list[DecodedCall] = Field(default_factory=list)
     approvals: list[ApprovalFact] = Field(default_factory=list)
+    operator_approvals: list[OperatorApproval] = Field(default_factory=list)
     # 地址 → 元数据;地址统一小写
     contracts: dict[str, ContractInfo] = Field(default_factory=dict)
     simulation: SimulationReport | None = None
@@ -87,6 +102,8 @@ class TxFacts(BaseModel):
 
 
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
+
+MAX_UINT256 = 2**256 - 1
 
 
 def _first_arg(args: dict[str, Any], names: tuple[str, ...]) -> Any:
