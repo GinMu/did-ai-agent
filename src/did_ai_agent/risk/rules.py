@@ -23,7 +23,7 @@ from .facts import (
 )
 from .schema import Finding, Severity
 
-RULES_VERSION = "1.6.0"
+RULES_VERSION = "1.7.0"
 
 # 制裁名单来源:命中这些来源的地址交给专门的规则
 SANCTION_SOURCES = frozenset({"ofac-sanctions", "chainalysis-sanctions"})
@@ -61,9 +61,11 @@ def _phishing_origin(facts: TxFacts) -> RuleResult:
     """交易由已知钓鱼网站发起:页面本身就是攻击面,优先级最高。"""
     if not facts.origin:
         return RuleResult()
-    if not facts.origin_intel_loaded:
-        return RuleResult(missing=["domain_intel"])
     if not facts.origin_flagged:
+        if not facts.origin_intel_loaded:
+            return RuleResult(missing=["domain_intel"])
+        if "goplus_phishing" in facts.intel_missing:
+            return RuleResult(missing=["goplus_phishing"])
         return RuleResult()
     return RuleResult(
         findings=[
@@ -188,6 +190,61 @@ def _approval_list(facts: TxFacts) -> list[ApprovalFact]:
         seen.add(key)
         unique.append(approval)
     return unique
+
+
+# GoPlus 代币安全字段 → (等级, 人话)
+TOKEN_FLAG_LEVELS: dict[str, tuple[Severity, str]] = {
+    "is_honeypot": (Severity.HIGH, "蜜罐:买入后无法卖出"),
+    "cannot_sell_all": (Severity.HIGH, "无法全部卖出"),
+    "cannot_buy": (Severity.HIGH, "无法买入"),
+    "owner_change_balance": (Severity.HIGH, "owner 可修改余额"),
+    "hidden_owner": (Severity.HIGH, "隐藏 owner"),
+    "selfdestruct": (Severity.HIGH, "合约可自毁"),
+    "is_airdrop_scam": (Severity.HIGH, "空投诈骗"),
+    "is_blacklisted": (Severity.HIGH, "黑名单代币,无法转账"),
+    "extreme_tax": (Severity.HIGH, "买卖税超过 50%"),
+    "mintable": (Severity.MEDIUM, "可增发"),
+    "transfer_pausable": (Severity.MEDIUM, "可暂停转账"),
+    "trading_cooldown": (Severity.MEDIUM, "交易冷却"),
+    "personal_slippage_modifiable": (Severity.MEDIUM, "可改个人滑点"),
+    "slippage_modifiable": (Severity.MEDIUM, "可改滑点/税率"),
+    "external_call": (Severity.MEDIUM, "外部调用风险"),
+    "high_tax": (Severity.MEDIUM, "买卖税超过 10%"),
+    "closed_source": (Severity.MEDIUM, "合约未开源"),
+}
+
+
+def _risky_token(facts: TxFacts) -> RuleResult:
+    """代币本身的安全属性(GoPlus token security):蜜罐、可改余额、可增发……"""
+    findings: list[Finding] = []
+    for token, flags in facts.token_flags.items():
+        known = [
+            (TOKEN_FLAG_LEVELS[flag][0], TOKEN_FLAG_LEVELS[flag][1])
+            for flag in flags
+            if flag in TOKEN_FLAG_LEVELS
+        ]
+        if not known:
+            continue
+        severity = (
+            Severity.HIGH if any(level is Severity.HIGH for level, _ in known) else Severity.MEDIUM
+        )
+        reasons = [reason for _, reason in known]
+        findings.append(
+            Finding(
+                rule_id="risky-token",
+                severity=severity,
+                title="代币存在蜜罐/高危权限" if severity is Severity.HIGH else "代币权限可被修改",
+                evidence={
+                    "token": token,
+                    "name": (facts.contracts.get(token).name if token in facts.contracts else None),
+                    "reasons": reasons,
+                    "list": "goplus-token",
+                },
+                source="intel:goplus",
+                remediation="不要买入或授权该代币;已持有的尽快换成主流资产",
+            )
+        )
+    return RuleResult(findings=findings)
 
 
 def _unlimited_approval(facts: TxFacts) -> RuleResult:
@@ -385,6 +442,7 @@ class Rule:
 # 顺序固定:报告里的 findings 排序与之一致,保证可复现
 RULES: tuple[Rule, ...] = (
     Rule(id="phishing-origin", run=_phishing_origin),
+    Rule(id="risky-token", run=_risky_token),
     Rule(id="sanctioned-address", run=_sanctioned_address),
     Rule(id="dangerous-counterparty", run=_dangerous_counterparty),
     Rule(id="unlimited-approval-unverified", run=_unlimited_approval),

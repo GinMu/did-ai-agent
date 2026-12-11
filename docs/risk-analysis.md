@@ -101,6 +101,15 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
 | `DID_AI_GOPLUS_APP_KEY` / `_APP_SECRET` | 空 | 在 GoPlus 控制台申请 |
 | `DID_AI_GOPLUS_TTL_SECONDS` | `86400` | 地址查询结果缓存时间 |
 | `DID_AI_GOPLUS_MAX_CHECKS` | `3` | 单笔交易最多查几个地址 |
+| `DID_AI_GOPLUS_MAX_TOKEN_CHECKS` | `2` | 单笔交易最多查几个代币安全 |
+
+除地址外,GoPlus 还提供两类能力,开启后都会自动使用:
+
+- **代币安全** `GET /api/v1/token_security/{chain_id}`:查 `to`、调用目标与授权里的 token,
+  命中蜜罐、owner 可改余额、可增发、可暂停、高税等 → 规则 `risky-token`;
+  结果同样按地址缓存,单笔最多查 `DID_AI_GOPLUS_MAX_TOKEN_CHECKS` 个;
+- **钓鱼站点兜底** `GET /api/v1/phishing_site`:本地域名库没命中时再查一次,命中即
+  `phishing-origin`;查询失败会记 `missing: ["goplus_phishing"]`,报告降级而不是判安全。
 
 本地 [`compose.yaml`](../compose.yaml) 为了方便测试,默认 `DID_AI_GOPLUS_ENABLED=true` 且
 `DID_AI_RISK_SOURCE=rpc`(匿名 GoPlus,无需 key);服务本身和 `.env.example` 的默认仍是
@@ -156,6 +165,7 @@ curl -s -X POST localhost:8099/risk/analyze \
 | `dangerous-counterparty` | Critical | 对手方命中地址情报库(如 GoPlus 钓鱼/盗币) |
 | `unlimited-approval-eoa` | High | 无限额度授权给普通地址 |
 | `unlimited-approval-unverified` | High | 无限额度授权给未验证合约 |
+| `risky-token` | High / Medium | 代币是蜜罐或权限可被修改(GoPlus token security) |
 | `unlimited-permit` | High | EIP-2612 / DAI permit 额度为无限 |
 | `operator-approval-eoa` | High | `setApprovalForAll` 给普通地址 |
 | `unverified-contract` | Medium | 与未验证合约交互 |

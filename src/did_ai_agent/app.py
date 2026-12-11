@@ -119,6 +119,7 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
             GoPlusClient(resolved.goplus_app_key, resolved.goplus_app_secret),
             ttl_seconds=resolved.goplus_ttl_seconds,
             max_checks=resolved.goplus_max_checks,
+            max_token_checks=resolved.goplus_max_token_checks,
         )
     fact_source = build_fact_source(resolved, chains)
     metrics = Metrics()

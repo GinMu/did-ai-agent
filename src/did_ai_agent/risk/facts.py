@@ -103,6 +103,9 @@ class TxFacts(BaseModel):
     # 哪些情报来源这次没查成(本地库/GoPlus…),进报告的 meta.missing
     intel_missing: list[str] = Field(default_factory=list)
 
+    # 代币安全(GoPlus token security):token → 命中的 flag key
+    token_flags: dict[str, list[str]] = Field(default_factory=dict)
+
     # 交易来源(dApp URL/域名)与钓鱼域名库的判定
     origin: str | None = None
     origin_domain: str | None = None

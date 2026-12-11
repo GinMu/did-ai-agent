@@ -32,6 +32,7 @@ EVIDENCE_KEYS = frozenset(
         "currentAllowance",
         "list",
         "reason",
+        "reasons",
         "label",
         "origin",
         "domain",

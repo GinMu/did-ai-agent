@@ -228,6 +228,7 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 | 制裁地址(OFAC SDN + Chainalysis 索引)与独立规则 | `intel/update.py`、`risk/rules.py` |
 | 待签交易(unsignedTx)分析 | `risk/schema.py`、`risk/rpc.py`、`POST /risk/analyze` |
 | 风险分析接入 Agent(`analyze_transaction`)+ W7 结果信封 | `risk/service.py`、`risk/tool_view.py`、`graph.py` |
+| GoPlus 代币安全(蜜罐/假币)+ origin 实时兜底 | `intel/goplus.py`、`risk/rules.py`(`risky-token`) |
 | 本地 compose 部署 + 命令行测试脚本 | `compose.yaml`、`scripts/risk_cli.sh` |
 | `POST /risk/analyze` | `src/did_ai_agent/app.py` |
 

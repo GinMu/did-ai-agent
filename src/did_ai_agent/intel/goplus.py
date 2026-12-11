@@ -51,6 +51,28 @@ RISK_FIELDS: dict[str, str] = {
 }
 
 
+# 代币安全字段 → 存进 facts 的 flag key;规则层再翻译成人话与等级
+TOKEN_FLAGS: tuple[str, ...] = (
+    "is_honeypot",
+    "cannot_sell_all",
+    "cannot_buy",
+    "owner_change_balance",
+    "hidden_owner",
+    "selfdestruct",
+    "is_airdrop_scam",
+    "is_blacklisted",
+    "mintable",
+    "transfer_pausable",
+    "trading_cooldown",
+    "personal_slippage_modifiable",
+    "slippage_modifiable",
+    "external_call",
+    "closed_source",
+    "extreme_tax",
+    "high_tax",
+)
+
+
 class GoPlusError(Exception):
     """查询失败(网络、配额、返回格式、业务错误码)。"""
 
@@ -106,6 +128,65 @@ class GoPlusClient:
         result = payload.get("result") or {}
         return [label for field, label in RISK_FIELDS.items() if str(result.get(field)) == "1"]
 
+    def token_security(self, address: str, chain_id: int) -> list[str]:
+        """查代币安全,返回命中的 flag key 列表;不是代币时返回空。失败抛 GoPlusError。"""
+        token = self._access_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            response = self._client.get(
+                f"{self._base_url}/api/v1/token_security/{chain_id}",
+                params={"contract_addresses": address.lower()},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise GoPlusError(f"GoPlus 代币查询不可达:{exc}") from exc
+
+        payload = self._json(response, "代币查询")
+        if payload.get("code") != 1:
+            raise GoPlusError(f"GoPlus 代币查询返回 {payload.get('code')}")
+        result = payload.get("result") or {}
+        item = result.get(address.lower())
+        if not isinstance(item, dict):
+            return []
+
+        flags: list[str] = []
+        for key in TOKEN_FLAGS:
+            if key in {"extreme_tax", "high_tax", "closed_source"}:
+                continue
+            if str(item.get(key)) == "1":
+                flags.append(key)
+        for key in ("buy_tax", "sell_tax"):
+            try:
+                tax = float(item.get(key) or 0)
+            except (TypeError, ValueError):
+                continue
+            if tax >= 0.5:
+                flags.append("extreme_tax")
+            elif tax >= 0.1:
+                flags.append("high_tax")
+        if str(item.get("is_open_source")) == "0":
+            flags.append("closed_source")
+        # 去重并保序
+        return list(dict.fromkeys(flags))
+
+    def phishing_site(self, url: str) -> bool:
+        """GoPlus 钓鱼站点检测;失败抛 GoPlusError。"""
+        token = self._access_token()
+        headers = {"Authorization": f"Bearer {token}"} if token else {}
+        try:
+            response = self._client.get(
+                f"{self._base_url}/api/v1/phishing_site",
+                params={"url": url},
+                headers=headers,
+            )
+        except httpx.HTTPError as exc:
+            raise GoPlusError(f"GoPlus 钓鱼查询不可达:{exc}") from exc
+        payload = self._json(response, "钓鱼查询")
+        if payload.get("code") != 1:
+            raise GoPlusError(f"GoPlus 钓鱼查询返回 {payload.get('code')}")
+        result = payload.get("result") or {}
+        return str(result.get("phishing_site")) == "1"
+
     def _access_token(self) -> str | None:
         if self._anonymous:
             return None
@@ -148,6 +229,22 @@ class GoPlusClient:
         return payload
 
 
+def _token_candidates(facts: TxFacts) -> list[str]:
+    """可能被当作代币查询的地址:to、调用目标、授权/operator 里的 token。"""
+    tokens: list[str] = []
+    for address in (
+        facts.to,
+        *(call.target for call in facts.calls),
+        *(approval.token for approval in facts.approvals),
+        *(item.token for item in facts.operator_approvals),
+    ):
+        if address:
+            lowered = address.lower()
+            if lowered not in tokens:
+                tokens.append(lowered)
+    return tokens
+
+
 class GoPlusIntel:
     """把 GoPlus 查询结果合并进 facts;带本地缓存与每笔交易调用上限。"""
 
@@ -161,11 +258,13 @@ class GoPlusIntel:
         client: GoPlusClient,
         ttl_seconds: int = 86400,
         max_checks: int = 3,
+        max_token_checks: int = 2,
     ) -> None:
         self._store = store
         self._client = client
         self._ttl = ttl_seconds
         self._max_checks = max(0, max_checks)
+        self._max_token_checks = max(0, max_token_checks)
 
     def enrich(self, facts: TxFacts) -> TxFacts:
         flags = dict(facts.address_flags)
@@ -196,10 +295,73 @@ class GoPlusIntel:
                 flags[address] = "GoPlus 标记:" + "、".join(reasons)
                 flag_sources[address] = SOURCE
 
+        token_flags = dict(facts.token_flags)
+        token_missing = False
+        for token in _token_candidates(facts):
+            if token in token_flags:
+                continue
+            if len(token_flags) >= self._max_token_checks:
+                break
+            cached, fresh = self._store.get_remote_check(token, facts.chain_id, "goplus-token")
+            if fresh:
+                if cached:
+                    token_flags[token] = cached
+                continue
+            contract = facts.contracts.get(token)
+            if contract is not None and contract.is_contract is False:
+                continue
+            try:
+                found = self._client.token_security(token, facts.chain_id)
+            except GoPlusError:
+                token_missing = True
+                continue
+            self._store.put_remote_check(token, facts.chain_id, "goplus-token", found, self._ttl)
+            if found:
+                token_flags[token] = found
+
+        origin_updates: dict[str, Any] = {}
+        origin_missing = False
+        if facts.origin and not facts.origin_flagged:
+            domain = facts.origin_domain or facts.origin
+            cached, fresh = self._store.get_remote_check(domain, 0, "goplus-phishing")
+            if fresh:
+                if cached:
+                    origin_updates = {
+                        "origin_flagged": True,
+                        "origin_reason": "GoPlus 钓鱼站点",
+                        "origin_source": "goplus-phishing",
+                    }
+            else:
+                try:
+                    hit = self._client.phishing_site(facts.origin)
+                except GoPlusError:
+                    origin_missing = True
+                else:
+                    self._store.put_remote_check(
+                        domain,
+                        0,
+                        "goplus-phishing",
+                        ["phishing"] if hit else [],
+                        self._ttl,
+                    )
+                    if hit:
+                        origin_updates = {
+                            "origin_flagged": True,
+                            "origin_reason": "GoPlus 钓鱼站点",
+                            "origin_source": "goplus-phishing",
+                        }
+
+        if token_missing:
+            missing.append("token_security")
+        if origin_missing:
+            missing.append("goplus_phishing")
+
         return facts.model_copy(
             update={
                 "address_flags": flags,
                 "address_flag_sources": flag_sources,
+                "token_flags": token_flags,
                 "intel_missing": missing,
+                **origin_updates,
             }
         )

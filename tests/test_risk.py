@@ -352,3 +352,46 @@ def test_clean_origin_does_not_add_findings():
     assert report.findings == []
     assert report.verdict.level == "info"
     assert report.origin is not None and report.origin.flagged is False
+
+
+def test_risky_token_honeypot_is_high():
+    report = analyze(
+        facts(
+            contracts={TOKEN: {"address": TOKEN, "name": "Inuko", "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            token_flags={TOKEN: ["is_honeypot", "hidden_owner"]},
+        )
+    )
+    assert report.verdict.level == "high"
+    finding = report.findings[0]
+    assert finding.rule_id == "risky-token"
+    assert "蜜罐:买入后无法卖出" in finding.evidence["reasons"]
+
+
+def test_risky_token_mintable_is_medium():
+    report = analyze(
+        facts(
+            contracts={TOKEN: {"address": TOKEN, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            token_flags={TOKEN: ["mintable"]},
+        )
+    )
+    assert report.verdict.level == "medium"
+    assert report.findings[0].rule_id == "risky-token"
+
+
+def test_origin_remote_check_failure_degrades():
+    report = analyze(
+        facts(
+            calls=[{"target": TOKEN, "function": "swap", "args": {}}],
+            contracts={TOKEN: {"address": TOKEN, "verified": True}},
+            simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+            origin="https://new-phish.example",
+            origin_domain="new-phish.example",
+            origin_flagged=False,
+            origin_intel_loaded=True,
+            intel_missing=["goplus_phishing"],
+        )
+    )
+    assert report.verdict.level == "unknown"
+    assert report.meta.missing == ["goplus_phishing"]

@@ -167,7 +167,7 @@ def test_error_marks_goplus_missing(tmp_path):
 
 def test_max_checks_caps_calls_per_request(tmp_path):
     http = FakeHTTP({})
-    intel = GoPlusIntel(_store(tmp_path), client(http), max_checks=2)
+    intel = GoPlusIntel(_store(tmp_path), client(http), max_checks=2, max_token_checks=0)
     calls = [DecodedCall(target=addr, function="swap", args={}) for addr in (A, B, C, D)]
     enriched = intel.enrich(_facts(calls=calls))
     assert len(http.gets) == 2
@@ -221,3 +221,99 @@ def test_anonymous_mode_skips_token_and_authorization():
 def test_authenticated_mode_is_reported():
     go = GoPlusClient("key", "secret", client=FakeHTTP({}))
     assert go.authenticated is True
+
+
+class RoutingHTTP:
+    """按 URL 返回不同结果:地址 / 代币 / 钓鱼。"""
+
+    def __init__(self, token_flags=None, phishing=0, fail_token=False, fail_phish=False):
+        self.token_flags = token_flags or {}
+        self.phishing = phishing
+        self.fail_token = fail_token
+        self.fail_phish = fail_phish
+        self.gets: list[str] = []
+
+    def get(self, url, params=None, headers=None):
+        self.gets.append(url)
+        if "token_security" in url:
+            if self.fail_token:
+                raise GoPlusError("token down")
+            address = params["contract_addresses"]
+            return Response({"code": 1, "result": {address: self.token_flags}})
+        if "phishing_site" in url:
+            if self.fail_phish:
+                raise GoPlusError("phish down")
+            return Response({"code": 1, "result": {"phishing_site": self.phishing}})
+        return Response({"code": 1, "result": {}})
+
+    def post(self, url, json):
+        raise AssertionError("匿名模式不应该换 token")
+
+
+def anon(http) -> GoPlusClient:
+    return GoPlusClient("", "", base_url="https://goplus.test", client=http)
+
+
+def test_token_security_maps_flags():
+    http = RoutingHTTP(
+        token_flags={
+            "is_honeypot": "1",
+            "cannot_sell_all": "0",
+            "mintable": "1",
+            "buy_tax": "0.6",
+            "sell_tax": "0.15",
+            "is_open_source": "0",
+        }
+    )
+    flags = anon(http).token_security(A, 56)
+    assert set(flags) == {"is_honeypot", "mintable", "extreme_tax", "high_tax", "closed_source"}
+
+
+def test_phishing_site_check():
+    assert anon(RoutingHTTP(phishing=1)).phishing_site("https://x.example") is True
+    assert anon(RoutingHTTP(phishing=0)).phishing_site("https://x.example") is False
+
+
+def test_enrich_token_flags_and_caches(tmp_path):
+    http = RoutingHTTP(token_flags={"is_honeypot": "1", "hidden_owner": "1"})
+    intel = GoPlusIntel(_store(tmp_path), anon(http), max_token_checks=1)
+    facts = _facts(
+        contracts={
+            A: {"address": A, "is_contract": True, "verified": True},
+        }
+    )
+    enriched = intel.enrich(facts)
+    assert "is_honeypot" in enriched.token_flags[A]
+    calls = len(http.gets)
+
+    again = intel.enrich(facts)
+    assert "is_honeypot" in again.token_flags[A]
+    assert len(http.gets) == calls  # 缓存命中
+
+
+def test_phishing_fallback_flags_origin(tmp_path):
+    http = RoutingHTTP(phishing=1)
+    intel = GoPlusIntel(_store(tmp_path), anon(http))
+    facts = _facts(
+        origin="https://new-phish.example/claim",
+        origin_domain="new-phish.example",
+        origin_flagged=False,
+        origin_intel_loaded=True,
+    )
+    enriched = intel.enrich(facts)
+    assert enriched.origin_flagged is True
+    assert enriched.origin_source == "goplus-phishing"
+    assert "goplus_phishing" not in enriched.intel_missing
+
+
+def test_phishing_failure_degrades(tmp_path):
+    http = RoutingHTTP(fail_phish=True)
+    intel = GoPlusIntel(_store(tmp_path), anon(http))
+    facts = _facts(
+        origin="https://new-phish.example/claim",
+        origin_domain="new-phish.example",
+        origin_flagged=False,
+        origin_intel_loaded=True,
+    )
+    enriched = intel.enrich(facts)
+    assert "goplus_phishing" in enriched.intel_missing

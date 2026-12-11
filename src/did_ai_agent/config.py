@@ -59,6 +59,7 @@ class Settings(BaseSettings):
     goplus_app_secret: str = ""
     goplus_ttl_seconds: int = 86400  # 查询结果缓存 24h
     goplus_max_checks: int = 3  # 单笔交易最多查几个地址,防配额被一笔交易吃光
+    goplus_max_token_checks: int = 2  # 单笔交易最多查几个代币安全
 
 
 @lru_cache
