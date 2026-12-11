@@ -21,6 +21,7 @@ COPY src ./src
 COPY knowledge ./knowledge
 COPY fixtures ./fixtures
 COPY scripts ./scripts
+COPY tests/evals ./tests/evals
 RUN uv sync --frozen --no-dev
 
 # 非 root 运行;data/logs 归 app 所有,命名卷会继承这个属主

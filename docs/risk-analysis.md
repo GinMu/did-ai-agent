@@ -209,6 +209,7 @@ token 本身不是合约时(approve 不可能生效)直接跳过。规则版本�
 uv run python scripts/risk_eval.py            # 逐条跑,失败退出码 1
 uv run python scripts/risk_eval.py --verbose
 uv run pytest tests/test_risk_evals.py -q     # CI 里的参数化用例
+docker compose exec agent python scripts/risk_eval.py   # 容器里跑
 ```
 
 除了等级与规则,评测还会跑两遍并断言 findings 完全一致(确定性),规则改动导致等级漂移时
