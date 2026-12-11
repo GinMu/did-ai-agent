@@ -8,7 +8,7 @@ from did_ai_agent.app import app, build_runtime
 from did_ai_agent.config import Settings
 from did_ai_agent.intel import IntelStore
 from did_ai_agent.intel.store import DomainFlag, Flag
-from did_ai_agent.risk import UnsignedTx, analyze
+from did_ai_agent.risk import TxFacts, UnsignedTx, analyze
 from did_ai_agent.risk.abi import encode_call
 from did_ai_agent.risk.chains import KNOWN_CHAINS
 from did_ai_agent.risk.rpc import RpcSource
@@ -301,3 +301,68 @@ def test_unsigned_on_bsc_with_phishing_origin(tmp_path):
     assert body["chain_id"] == 56
     assert body["verdict"]["level"] == "critical"
     assert body["findings"][0]["rule_id"] == "phishing-origin"
+
+
+PERMIT2 = "0x000000000022D473030F116dDEE9F6B43aC78BA3"
+MAX_UINT160 = 2**160 - 1
+
+
+def permit2_input(amount: int, spender: str = SPENDER) -> str:
+    return encode_call(
+        "approve(address,address,uint160,uint48)",
+        ["address", "address", "uint160", "uint48"],
+        [TOKEN, spender, amount, 0],
+    )
+
+
+def test_permit2_unlimited_approval_is_high():
+    client = FakeClient(
+        metadata={
+            TOKEN: Response({"is_verified": True, "name": "USDC"}),
+            PERMIT2.lower(): Response({"is_verified": True, "name": "Permit2"}),
+        },
+        codes={SPENDER: "0x"},
+    )
+    facts = source(client).fetch_unsigned(1, unsigned(permit2_input(MAX_UINT160), to=PERMIT2))
+    approval = facts.approvals[0]
+    assert approval.source == "permit2"
+    assert approval.token == TOKEN
+    assert approval.amount == str(MAX_UINT160)
+
+    facts = TxFacts.model_validate(
+        {
+            **facts.model_dump(),
+            "simulation": {
+                "succeeded": True,
+                "asset_changes": [],
+                "portfolio_value_usd": 100.0,
+            },
+        }
+    )
+    report = analyze(facts)
+    assert report.verdict.level == "high"
+    assert report.findings[0].rule_id == "unlimited-approval-eoa"
+
+
+def test_permit2_finite_approval_is_plain():
+    client = FakeClient(
+        metadata={
+            TOKEN: Response({"is_verified": True, "name": "USDC"}),
+            PERMIT2.lower(): Response({"is_verified": True, "name": "Permit2"}),
+        },
+        codes={SPENDER: "0x"},
+    )
+    facts = source(client).fetch_unsigned(1, unsigned(permit2_input(1000), to=PERMIT2))
+    facts = TxFacts.model_validate(
+        {
+            **facts.model_dump(),
+            "simulation": {
+                "succeeded": True,
+                "asset_changes": [],
+                "portfolio_value_usd": 100.0,
+            },
+        }
+    )
+    report = analyze(facts)
+    assert report.findings == []
+    assert report.verdict.level == "info"

@@ -1,7 +1,7 @@
 """ABI / 4byte 解码、代理实现 ABI、日志里的授权与 allowance 查询。"""
 
 from did_ai_agent.risk import analyze
-from did_ai_agent.risk.abi import encode_call
+from did_ai_agent.risk.abi import decode_input, encode_call
 from did_ai_agent.risk.chains import KNOWN_CHAINS
 from did_ai_agent.risk.rpc import APPROVAL_TOPIC, RpcSource
 
@@ -377,3 +377,16 @@ def test_finite_permit_is_not_flagged():
     )
     facts = source(client).fetch(TX, 1)
     assert all(finding.rule_id != "unlimited-permit" for finding in analyze(facts).findings)
+
+
+def test_builtin_decodes_permit2_approve():
+    data = encode_call(
+        "approve(address,address,uint160,uint48)",
+        ["address", "address", "uint160", "uint48"],
+        [TOKEN, SPENDER, 2**160 - 1, 0],
+    )
+    _selector, name, args = decode_input(data)
+    assert name == "approve"
+    assert args["token"] == TOKEN
+    assert args["spender"] == SPENDER
+    assert args["amount"] == str(2**160 - 1)

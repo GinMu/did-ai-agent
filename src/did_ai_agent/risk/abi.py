@@ -35,6 +35,22 @@ def selector_of(signature: str) -> str:
     return "0x" + keccak(text=signature)[:4].hex()
 
 
+# Permit2 的 approve 与 ERC-20 同名但参数不同;靠 selector 区分,token 在参数里
+SELECTORS.update(
+    {
+        selector_of("approve(address,address,uint160,uint48)"): (
+            "approve",
+            (
+                ("token", "address"),
+                ("spender", "address"),
+                ("amount", "uint160"),
+                ("expiration", "uint48"),
+            ),
+        )
+    }
+)
+
+
 def _abi_type(spec: dict[str, Any]) -> str:
     """把 ABI input 转成 eth_abi 的类型字符串(处理 tuple 及其数组)。"""
     kind = str(spec.get("type", ""))

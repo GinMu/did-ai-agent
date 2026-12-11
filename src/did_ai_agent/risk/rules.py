@@ -13,7 +13,9 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from .facts import (
+    MAX_UINT160,
     MAX_UINT256,
+    PERMIT2_ADDRESS,
     ApprovalFact,
     OperatorApproval,
     TxFacts,
@@ -45,13 +47,13 @@ def _is_unlimited(value: Any) -> bool:
     if isinstance(value, bool) or value is None:
         return False
     if isinstance(value, int):
-        return value == MAX_UINT256
+        return value in {MAX_UINT256, MAX_UINT160}
     if isinstance(value, str):
         text = value.strip().lower()
         if text in {"unlimited", "infinite", "max"}:
             return True
         try:
-            return int(text, 0) == MAX_UINT256
+            return int(text, 0) in {MAX_UINT256, MAX_UINT160}
         except ValueError:
             return False
     return False
@@ -154,9 +156,14 @@ def _approvals_from_calls(facts: TxFacts) -> list[ApprovalFact]:
         spender = approval_spender(call.args)
         if amount is None or spender is None:
             continue
+        token = call.target
+        if token.lower() == PERMIT2_ADDRESS:
+            token = str(call.args.get("token") or "")
+            if not token:
+                continue
         approvals.append(
             ApprovalFact(
-                token=call.target,
+                token=token,
                 owner=facts.sender,
                 spender=str(spender),
                 amount=str(amount),

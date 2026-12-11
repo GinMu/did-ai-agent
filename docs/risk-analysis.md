@@ -26,6 +26,11 @@
 证据里同时给出"交易里授了多少"和"现在额度是多少"。permit(EIP-2612 与 DAI 风格)也从
 calldata 识别:`allowed=True` 的 DAI permit 等价于无限额度。
 
+**Permit2**(Uniswap `0x0000…78BA3`,所有 EVM 链同一地址)的
+`approve(token, spender, uint160 amount, uint48 expiration)` 也会识别:token 从参数里取,
+uint160 上限视为无限,当前额度走 Permit2 的 `allowance(owner, token, spender)`,证据 source 为
+`permit2`。
+
 **交易模拟还没接**,所以净流出规则会显式降级,真实交易的结论常见 `unknown` —— 这是诚实,不是漏报。
 
 ## 2. 链

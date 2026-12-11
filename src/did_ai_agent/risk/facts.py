@@ -52,7 +52,7 @@ class ApprovalFact(BaseModel):
     owner: str
     spender: str
     amount: str
-    source: Literal["calldata", "log", "permit"] = "calldata"
+    source: Literal["calldata", "log", "permit", "permit2"] = "calldata"
     current_allowance: str | None = None
 
 
@@ -118,6 +118,9 @@ class TxFacts(BaseModel):
 _ADDRESS = re.compile(r"^0x[0-9a-fA-F]{40}$")
 
 MAX_UINT256 = 2**256 - 1
+MAX_UINT160 = 2**160 - 1
+# Uniswap Permit2,所有 EVM 链同一地址
+PERMIT2_ADDRESS = "0x000000000022d473030f116ddee9f6b43ac78ba3"
 
 
 def _first_arg(args: dict[str, Any], names: tuple[str, ...]) -> Any:

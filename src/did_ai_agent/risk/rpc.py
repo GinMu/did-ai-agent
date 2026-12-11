@@ -25,6 +25,7 @@ from .abi import decode_input, decode_with_abi, encode_call
 from .chains import ChainConfig, get_chain
 from .facts import (
     MAX_UINT256,
+    PERMIT2_ADDRESS,
     ApprovalFact,
     ContractInfo,
     DecodedCall,
@@ -151,11 +152,19 @@ class RpcSource:
         approvals = self._dedupe_approvals(approvals)
         operator_approvals = self._dedupe_operators(operator_approvals)
         for approval in approvals:
-            approval.current_allowance = self._allowance(
-                chain, approval.token, approval.owner, approval.spender
-            )
+            if approval.source == "permit2":
+                approval.current_allowance = self._permit2_allowance(
+                    chain, approval.token, approval.owner, approval.spender
+                )
+            else:
+                approval.current_allowance = self._allowance(
+                    chain, approval.token, approval.owner, approval.spender
+                )
+            token = approval.token.lower()
+            # 授权规则需要 token(是否合约)与 spender(EOA/未验证)的元数据
+            if token not in contracts:
+                contracts[token] = self._contract_info(chain, token)
             spender = approval.spender.lower()
-            # 无限授权规则检查的是 spender:拿它的 code/验证状态
             if spender not in contracts:
                 contracts[spender] = self._contract_info(chain, spender)
         for operator_approval in operator_approvals:
@@ -207,6 +216,19 @@ class RpcSource:
         self, token: str, owner: str, function: str | None, args: dict[str, Any]
     ) -> ApprovalFact | None:
         name = (function or "").lower()
+        if name == "approve" and token.lower() == PERMIT2_ADDRESS:
+            token_arg = args.get("token")
+            spender = approval_spender(args)
+            amount = approval_amount(args)
+            if not token_arg or not spender or amount is None:
+                return None
+            return ApprovalFact(
+                token=str(token_arg).lower(),
+                owner=owner,
+                spender=str(spender).lower(),
+                amount=str(amount),
+                source="permit2",
+            )
         if name == "permit":
             spender = approval_spender(args)
             amount = approval_amount(args)
@@ -366,6 +388,25 @@ class RpcSource:
             return None
         try:
             return str(int(result, 16))
+        except ValueError:
+            return None
+
+    def _permit2_allowance(
+        self, chain: ChainConfig, token: str, owner: str, spender: str
+    ) -> str | None:
+        data = encode_call(
+            "allowance(address,address,address)",
+            ["address", "address", "address"],
+            [owner, token, spender],
+        )
+        try:
+            result = self._rpc(chain, "eth_call", [{"to": PERMIT2_ADDRESS, "data": data}, "latest"])
+        except SourceUnavailable:
+            return None
+        if not result or not isinstance(result, str) or result == "0x":
+            return None
+        try:
+            return str(int(result[:66], 16))
         except ValueError:
             return None
 
