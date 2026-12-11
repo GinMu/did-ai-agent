@@ -220,7 +220,21 @@ docker compose exec agent python scripts/risk_eval.py   # 容器里跑
 除了等级与规则,评测还会跑两遍并断言 findings 完全一致(确定性),规则改动导致等级漂移时
 CI 会直接失败。新增场景只需在 JSONL 里加一行;`RULES_VERSION` 变化时先看评测差异再改期望。
 
-## 10. 命令行测试
+## 10. 访问控制与缓存
+
+| 配置 | 默认 | 行为 |
+| --- | --- | --- |
+| `DID_AI_SERVICE_API_KEY` | 空 | 空 = 不鉴权;设置后除 `/healthz`、`/docs` 外都要 `X-API-Key`,包括 `/metrics` |
+| `DID_AI_MAX_REQUEST_BYTES` | 65536 | 超过直接 `413 payload_too_large`,不进入解析 |
+| `DID_AI_RISK_RATE_LIMIT_PER_MIN` | 60 | 配了 API key 才启用;按客户端 IP 滑动窗口,超限 `429` |
+| `DID_AI_RISK_CACHE_TTL_SECONDS` | 60 | 已上链交易报告缓存时间 |
+| `DID_AI_RISK_CACHE_SIZE` | 256 | 进程内 LRU 上限 |
+
+报告缓存只针对 `tx_hash`:key 里带 `rulesVersion`、链、交易哈希与 origin,unsignedTx 依赖当前
+链上状态、永不缓存。响应头 `X-Risk-Cache` 为 `hit` / `miss` / `off`(unsigned);命中与未命中
+都计入 `risk_cache_total{result=...}`。缓存是进程内的,多实例部署时各自缓存;要共享可换 Redis。
+
+## 11. 命令行测试
 
 [`scripts/risk_cli.sh`](../scripts/risk_cli.sh) 把常用场景包成命令。前提:服务已启动;测真实交易/
 unsigned/危险地址需要 `DID_AI_RISK_SOURCE=rpc`;危险地址用例还需要本地情报库已更新。
@@ -263,7 +277,7 @@ DANGEROUS=0x629e7Da20197a5429d30da36E77d06CdF796b71A sh scripts/risk_cli.sh appr
 
 预期 `critical`,finding 为 `dangerous-counterparty`,reason 是 `GoPlus 标记:盗币攻击`。
 
-## 11. 相关代码
+## 12. 相关代码
 
 | 主题 | 位置 |
 | --- | --- |

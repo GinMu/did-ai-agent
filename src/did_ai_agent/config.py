@@ -19,6 +19,13 @@ class Settings(BaseSettings):
     rate_limit_per_min: int = 30
     audit_size: int = 200
 
+    # 对外服务保护:service_api_key 为空则不鉴权(本地/内网默认);设置后走 X-API-Key
+    service_api_key: str = ""
+    max_request_bytes: int = 64 * 1024
+    risk_rate_limit_per_min: int = 60
+    risk_cache_ttl_seconds: float = 60.0
+    risk_cache_size: int = 256
+
     # 会话生命周期:过期后 /resume 返回 410;容量按 LRU 淘汰
     session_ttl_seconds: int = 1800
     session_max_count: int = 1000

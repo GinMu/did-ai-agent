@@ -23,6 +23,7 @@ HTTP 状态码则是给"客户端逻辑"看的:
 
 from __future__ import annotations
 
+import secrets
 import sqlite3
 import time
 from collections.abc import Iterator
@@ -31,7 +32,7 @@ from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
-from fastapi import FastAPI
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse, PlainTextResponse, StreamingResponse
 from langgraph.checkpoint.memory import MemorySaver
 from langgraph.types import Command
@@ -58,6 +59,7 @@ from .risk import (
     UnsupportedChain,
     build_fact_source,
 )
+from .risk.cache import ReportCache
 from .risk.chains import ChainConfig, build_chains
 from .risk.chains import describe as describe_chains
 from .risk.origin import InvalidOrigin
@@ -85,6 +87,8 @@ class Runtime:
     inflight: InFlight
     fact_source: FactSource
     risk: RiskService
+    risk_cache: ReportCache
+    risk_limiter: RateLimiter
     chains: dict[int, ChainConfig]
     intel: IntelStore
     goplus: GoPlusIntel | None
@@ -164,6 +168,8 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         inflight=InFlight(),
         fact_source=fact_source,
         risk=None,  # 下面补;RiskService 读的是 runtime 引用
+        risk_cache=ReportCache(resolved.risk_cache_size, resolved.risk_cache_ttl_seconds),
+        risk_limiter=RateLimiter(resolved.risk_rate_limit_per_min),
         chains=chains,
         intel=intel,
         goplus=goplus,
@@ -179,6 +185,32 @@ LOG_FILE = configure_logging()
 
 app = FastAPI(title="JDID AI Agent", version=__version__)
 app.state.runtime = build_runtime()
+
+# 不需要鉴权的路径:探活与文档;其余(含 /metrics)在配置 key 后都要 X-API-Key
+PUBLIC_PATHS = frozenset({"/healthz", "/docs", "/openapi.json", "/redoc"})
+
+
+@app.middleware("http")
+async def guard(request: Request, call_next):
+    rt = _rt()
+    if request.url.path not in PUBLIC_PATHS and rt.settings.service_api_key:
+        provided = request.headers.get("x-api-key", "")
+        if not secrets.compare_digest(provided, rt.settings.service_api_key):
+            return _error(401, "unauthorized", "缺少或错误的 X-API-Key")
+
+    length = request.headers.get("content-length")
+    if length:
+        try:
+            too_large = int(length) > rt.settings.max_request_bytes
+        except ValueError:
+            too_large = False
+        if too_large:
+            return _error(
+                413,
+                "payload_too_large",
+                f"请求体超过 {rt.settings.max_request_bytes} 字节",
+            )
+    return await call_next(request)
 
 
 # ── 小工具 ──────────────────────────────────────────────────────────────
@@ -454,15 +486,23 @@ def intel_lookup(address: str, chain_id: int = 1) -> dict[str, Any]:
 
 
 @app.post("/risk/analyze", response_model=None)
-def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
+def risk_analyze(req: AnalyzeRequest, request: Request) -> JSONResponse:
     """分析一笔交易(已上链 `tx_hash` 或待签 `unsigned_tx`):取证 → 规则 → 报告。
 
     数据缺失时报告 verdict 是 `unknown`,不是 `low` —— 这是产品底线。
     待签交易没有回执/日志,只能看 calldata 与当前链上状态,因此需要 rpc 数据源。
     """
     rt = _rt()
+    # 限流只在配了 service_api_key(即对外服务)时启用,本地调试不限
+    if rt.settings.service_api_key:
+        try:
+            rt.risk_limiter.check(request.client.host if request.client else "unknown")
+        except PolicyError as exc:
+            rt.metrics.inc("agent_errors_total", code="rate_limited")
+            return _error(429, "rate_limited", str(exc))
+
     try:
-        report = rt.risk.analyze(
+        report, cached = rt.risk.analyze_cached(
             tx_hash=req.tx_hash,
             unsigned_tx=req.unsigned_tx,
             chain_id=req.chain_id,
@@ -487,7 +527,10 @@ def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
         rt.metrics.inc("agent_errors_total", code="invalid_tx_hash")
         return _error(400, "invalid_tx_hash", str(exc))
 
-    return JSONResponse(report.model_dump(mode="json"))
+    return JSONResponse(
+        report.model_dump(mode="json"),
+        headers={"X-Risk-Cache": "off" if req.unsigned_tx else ("hit" if cached else "miss")},
+    )
 
 
 @app.get("/metrics")

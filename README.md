@@ -141,6 +141,9 @@ data: {"type":"done"}
 { "session_id": "u1-s1", "message": "我有哪些快过期的凭证?" }
 ```
 
+设置 `DID_AI_SERVICE_API_KEY` 后,除 `/healthz` 外的接口都要带 `X-API-Key`;未设置则不鉴权。
+请求体超过 `DID_AI_MAX_REQUEST_BYTES` 返回 413,风险接口按客户端 IP 限流。
+
 钱包可以额外带 `context`(可选):`tx_hash` 或 `unsigned_tx`(二选一)、`chain_id`、`origin`。
 Agent 在需要分析交易时会把这笔交易交给只读工具 `analyze_transaction`,不需要钱包再单独调
 `/risk/analyze`:
