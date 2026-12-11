@@ -91,6 +91,10 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
 
 ## 4. GoPlus(可选)
 
+GoPlus 接入使用官方 Python SDK `goplus==0.2.6`(固定版本,`uv.lock` 记录哈希);引入前的
+供应链与代码审阅见 [`docs/goplus-sdk-audit.md`](goplus-sdk-audit.md)。上层仍通过
+`GoPlusClient` 封装,SDK 只出现在 `intel/goplus.py` 的适配层。
+
 本地库没命中的对手方,按地址查
 [GoPlus 恶意地址 API](https://docs.gopluslabs.io/reference/addresscontractusingget_1);
 签名方式 `sha1(app_key + time + app_secret)` 换 Bearer token。结果按地址缓存 24 小时,

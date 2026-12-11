@@ -18,11 +18,8 @@
 
 from __future__ import annotations
 
-import hashlib
 import time
 from typing import Any
-
-import httpx
 
 from ..risk.facts import TxFacts, counterparties, token_addresses
 from .store import DomainFlag, Flag, IntelStore
@@ -77,28 +74,62 @@ class GoPlusError(Exception):
     """查询失败(网络、配额、返回格式、业务错误码)。"""
 
 
-def goplus_sign(app_key: str, timestamp: int, app_secret: str) -> str:
-    """官方签名:sha1(app_key + time + app_secret),time 用十进制字符串拼接。"""
-    raw = f"{app_key}{timestamp}{app_secret}"
-    return hashlib.sha1(raw.encode()).hexdigest()
+class _SdkFacade:
+    """GoPlus 官方 Python SDK 的薄封装。
+
+    SDK 返回的是 swagger 模型对象而不是 dict;这里统一转成 dict,并把 SDK 异常
+    收口到 `GoPlusError`,上层逻辑与测试都不直接依赖 `swagger_client`。
+    """
+
+    def __init__(self, timeout: float = 5.0) -> None:
+        self._timeout = timeout
+
+    def auth(self, app_key: str, app_secret: str) -> dict[str, Any]:
+        from goplus.auth import Auth
+
+        response = Auth(app_key, app_secret).get_access_token(_request_timeout=self._timeout)
+        return response.to_dict()
+
+    def address(self, address: str, chain_id: int, authorization: str | None) -> dict[str, Any]:
+        from goplus.address import Address
+
+        response = Address(access_token=authorization).address_security(
+            address, chain_id=str(chain_id), _request_timeout=self._timeout
+        )
+        return response.to_dict()
+
+    def token(self, address: str, chain_id: int, authorization: str | None) -> dict[str, Any]:
+        from goplus.token import Token
+
+        response = Token(access_token=authorization).token_security(
+            str(chain_id), [address], _request_timeout=self._timeout
+        )
+        return response.to_dict()
+
+    def phishing(self, url: str, authorization: str | None) -> dict[str, Any]:
+        from goplus.phishing_site import PushingSite
+
+        response = PushingSite(access_token=authorization).pushing_site_security(
+            url, _request_timeout=self._timeout
+        )
+        return response.to_dict()
 
 
 class GoPlusClient:
-    """自动管理 access_token;`client` 可注入,测试不联网。"""
+    """官方 SDK 封装:自动管理 access_token;SDK 可注入,测试不联网。"""
 
     def __init__(
         self,
         app_key: str,
         app_secret: str,
-        base_url: str = "https://api.gopluslabs.io",
         timeout: float = 5.0,
-        client: Any | None = None,
+        sdk: Any | None = None,
         clock: Any = time.time,
     ) -> None:
         self._app_key = app_key
         self._app_secret = app_secret
-        self._base_url = base_url.rstrip("/")
-        self._client = client or httpx.Client(timeout=timeout)
+        self._timeout = timeout
+        self._sdk = sdk or _SdkFacade(timeout)
         self._clock = clock
         self._token: str | None = None
         self._expires_at = 0.0
@@ -111,40 +142,24 @@ class GoPlusClient:
 
     def check(self, address: str, chain_id: int) -> list[str]:
         """返回危险原因列表;空列表表示"这次查了,没命中"。失败抛 `GoPlusError`。"""
-        token = self._access_token()
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
-        try:
-            response = self._client.get(
-                f"{self._base_url}/api/v1/address_security/{address.lower()}",
-                params={"chain_id": str(chain_id)},
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            raise GoPlusError(f"GoPlus 不可达:{exc}") from exc
-
-        payload = self._json(response, "地址查询")
-        if payload.get("code") != 1:
-            raise GoPlusError(f"GoPlus 返回 {payload.get('code')}:{payload.get('message')}")
-        result = payload.get("result") or {}
+        result = self._invoke(
+            "地址查询",
+            self._sdk.address,
+            address.lower(),
+            chain_id,
+            self._authorization(),
+        )
         return [label for field, label in RISK_FIELDS.items() if str(result.get(field)) == "1"]
 
     def token_security(self, address: str, chain_id: int) -> list[str]:
         """查代币安全,返回命中的 flag key 列表;不是代币时返回空。失败抛 GoPlusError。"""
-        token = self._access_token()
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
-        try:
-            response = self._client.get(
-                f"{self._base_url}/api/v1/token_security/{chain_id}",
-                params={"contract_addresses": address.lower()},
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            raise GoPlusError(f"GoPlus 代币查询不可达:{exc}") from exc
-
-        payload = self._json(response, "代币查询")
-        if payload.get("code") != 1:
-            raise GoPlusError(f"GoPlus 代币查询返回 {payload.get('code')}")
-        result = payload.get("result") or {}
+        result = self._invoke(
+            "代币查询",
+            self._sdk.token,
+            address.lower(),
+            chain_id,
+            self._authorization(),
+        )
         item = result.get(address.lower())
         if not isinstance(item, dict):
             return []
@@ -166,26 +181,28 @@ class GoPlusClient:
                 flags.append("high_tax")
         if str(item.get("is_open_source")) == "0":
             flags.append("closed_source")
-        # 去重并保序
         return list(dict.fromkeys(flags))
 
     def phishing_site(self, url: str) -> bool:
         """GoPlus 钓鱼站点检测;失败抛 GoPlusError。"""
-        token = self._access_token()
-        headers = {"Authorization": f"Bearer {token}"} if token else {}
-        try:
-            response = self._client.get(
-                f"{self._base_url}/api/v1/phishing_site",
-                params={"url": url},
-                headers=headers,
-            )
-        except httpx.HTTPError as exc:
-            raise GoPlusError(f"GoPlus 钓鱼查询不可达:{exc}") from exc
-        payload = self._json(response, "钓鱼查询")
-        if payload.get("code") != 1:
-            raise GoPlusError(f"GoPlus 钓鱼查询返回 {payload.get('code')}")
-        result = payload.get("result") or {}
+        result = self._invoke("钓鱼查询", self._sdk.phishing, url, self._authorization())
         return str(result.get("phishing_site")) == "1"
+
+    def _authorization(self) -> str | None:
+        token = self._access_token()
+        return f"Bearer {token}" if token else None
+
+    def _invoke(self, what: str, method: Any, *args: Any) -> dict[str, Any]:
+        try:
+            payload = method(*args)
+        except Exception as exc:  # noqa: BLE001 - SDK 异常类型很多,统一降级
+            raise GoPlusError(f"GoPlus {what}失败:{type(exc).__name__}") from exc
+        if not isinstance(payload, dict):
+            raise GoPlusError(f"GoPlus {what}返回格式异常")
+        if payload.get("code") != 1:
+            raise GoPlusError(f"GoPlus {what}返回 {payload.get('code')}")
+        result = payload.get("result")
+        return result if isinstance(result, dict) else {}
 
     def _access_token(self) -> str | None:
         if self._anonymous:
@@ -193,40 +210,15 @@ class GoPlusClient:
         now = self._clock()
         if self._token and now < self._expires_at:
             return self._token
-        timestamp = int(now)
-        body = {
-            "app_key": self._app_key,
-            "sign": goplus_sign(self._app_key, timestamp, self._app_secret),
-            "time": timestamp,
-        }
-        try:
-            response = self._client.post(f"{self._base_url}/api/v1/token", json=body)
-        except httpx.HTTPError as exc:
-            raise GoPlusError(f"GoPlus token 请求失败:{exc}") from exc
-
-        payload = self._json(response, "取 token")
-        if payload.get("code") != 1:
-            raise GoPlusError(f"GoPlus token 失败:{payload.get('message')}")
-        token = (payload.get("result") or {}).get("access_token")
+        result = self._invoke("取 token", self._sdk.auth, self._app_key, self._app_secret)
+        token = result.get("access_token")
         if not token:
             raise GoPlusError("GoPlus 没有返回 access_token")
-        expires_in = int((payload.get("result") or {}).get("expires_in") or 3600)
+        expires_in = int(result.get("expires_in") or 3600)
         self._token = token
         # 提前 60 秒过期,避免边界上拿着刚过期的 token
         self._expires_at = now + max(60, expires_in - 60)
         return token
-
-    @staticmethod
-    def _json(response: Any, what: str) -> dict[str, Any]:
-        if response.status_code != 200:
-            raise GoPlusError(f"GoPlus {what} 返回 HTTP {response.status_code}")
-        try:
-            payload = response.json()
-        except ValueError as exc:
-            raise GoPlusError(f"GoPlus {what} 返回非 JSON") from exc
-        if not isinstance(payload, dict):
-            raise GoPlusError(f"GoPlus {what} 返回格式异常")
-        return payload
 
 
 class GoPlusIntel:

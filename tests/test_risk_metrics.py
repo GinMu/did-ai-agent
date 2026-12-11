@@ -49,13 +49,13 @@ def test_provider_error_metric(tmp_path):
 def test_goplus_check_metrics(tmp_path):
     from did_ai_agent.intel import IntelStore
     from did_ai_agent.risk.facts import TxFacts
-    from tests.test_goplus import A, RoutingHTTP, _facts, anon
+    from tests.test_goplus import A, FakeSDK, _facts, anon
 
     metrics = Metrics()
     store = IntelStore.open(tmp_path / "intel.sqlite", create=True)
     intel = GoPlusIntel(
         store,
-        anon(RoutingHTTP(token_flags={"is_honeypot": "1"}, phishing=1)),
+        anon(FakeSDK(token_flags={"is_honeypot": "1"}, phishing=1)),
         metrics=metrics,
     )
     facts = _facts(

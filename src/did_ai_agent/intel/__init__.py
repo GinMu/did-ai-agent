@@ -7,7 +7,7 @@
 数据源说明见 `update.py`(ScamSniffer 地址库已停更,只作历史黑名单)。
 """
 
-from .goplus import GoPlusClient, GoPlusError, GoPlusIntel, goplus_sign
+from .goplus import GoPlusClient, GoPlusError, GoPlusIntel
 from .store import Flag, IntelStore, Label, SyncStats
 from .update import (
     ETH_LABELS_ACCOUNTS,
@@ -36,7 +36,6 @@ __all__ = [
     "SyncStats",
     "UpdateError",
     "UpdateResult",
-    "goplus_sign",
     "parse_flags",
     "parse_labels",
     "update_all",
