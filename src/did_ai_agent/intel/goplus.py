@@ -243,12 +243,18 @@ class GoPlusIntel:
         ttl_seconds: int = 86400,
         max_checks: int = 3,
         max_token_checks: int = 2,
+        metrics: Any | None = None,
     ) -> None:
         self._store = store
         self._client = client
         self._ttl = ttl_seconds
         self._max_checks = max(0, max_checks)
         self._max_token_checks = max(0, max_token_checks)
+        self._metrics = metrics
+
+    def _count(self, kind: str, result: str) -> None:
+        if self._metrics is not None:
+            self._metrics.inc("goplus_checks_total", kind=kind, result=result)
 
     def enrich(self, facts: TxFacts) -> TxFacts:
         flags = dict(facts.address_flags)
@@ -270,11 +276,17 @@ class GoPlusIntel:
                 try:
                     reasons = self._client.check(address, facts.chain_id)
                 except GoPlusError:
+                    self._count("address", "error")
                     if SOURCE not in missing:
                         missing.append(SOURCE)
                     continue
                 checked += 1
                 self._store.put_remote_check(address, facts.chain_id, SOURCE, reasons, self._ttl)
+                self._count("address", "hit" if reasons else "miss")
+            elif reasons:
+                self._count("address", "hit")
+            else:
+                self._count("address", "miss")
             if reasons:
                 reason = "GoPlus 标记:" + "、".join(reasons)
                 flags[address] = reason
@@ -308,9 +320,11 @@ class GoPlusIntel:
             try:
                 found = self._client.token_security(token, facts.chain_id)
             except GoPlusError:
+                self._count("token", "error")
                 token_missing = True
                 continue
             self._store.put_remote_check(token, facts.chain_id, "goplus-token", found, self._ttl)
+            self._count("token", "hit" if found else "miss")
             if found:
                 token_flags[token] = found
                 self._store.remember_token_risk(token, facts.chain_id, found, "goplus-token")
@@ -323,6 +337,7 @@ class GoPlusIntel:
             cached, fresh = self._store.get_remote_check(domain, 0, "goplus-phishing")
             if fresh:
                 origin_checked = True
+                self._count("phishing", "hit" if cached else "miss")
                 if cached:
                     origin_updates = {
                         "origin_flagged": True,
@@ -343,9 +358,11 @@ class GoPlusIntel:
                 try:
                     hit = self._client.phishing_site(facts.origin)
                 except GoPlusError:
+                    self._count("phishing", "error")
                     origin_missing = True
                 else:
                     origin_checked = True
+                    self._count("phishing", "hit" if hit else "miss")
                     self._store.put_remote_check(
                         domain,
                         0,

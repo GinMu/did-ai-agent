@@ -115,6 +115,7 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
     resolved = settings or get_settings()
     chosen = planner or build_planner(resolved)
     chains = build_chains(resolved)
+    metrics = Metrics()
     intel = IntelStore.open(resolved.intel_db) if resolved.intel_enabled else IntelStore.empty()
     goplus = None
     if resolved.goplus_enabled:
@@ -124,9 +125,9 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
             ttl_seconds=resolved.goplus_ttl_seconds,
             max_checks=resolved.goplus_max_checks,
             max_token_checks=resolved.goplus_max_token_checks,
+            metrics=metrics,
         )
     fact_source = build_fact_source(resolved, chains)
-    metrics = Metrics()
     holder: dict[str, Runtime] = {}
 
     def analyze_transaction_tool(args: dict[str, Any], state: Any) -> dict[str, Any]:

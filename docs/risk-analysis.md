@@ -239,6 +239,16 @@ CI 会直接失败。新增场景只需在 JSONL 里加一行;`RULES_VERSION` �
 链上状态、永不缓存。响应头 `X-Risk-Cache` 为 `hit` / `miss` / `off`(unsigned);命中与未命中
 都计入 `risk_cache_total{result=...}`。缓存是进程内的,多实例部署时各自缓存;要共享可换 Redis。
 
+`/metrics` 里与风险相关的指标:
+
+| 指标 | 标签 | 用途 |
+| --- | --- | --- |
+| `risk_rule_finding_total` | `rule_id` / `severity` | 哪条规则最常命中、High/Critical 占比 |
+| `risk_provider_latency_ms` | `provider=rpc/intel/goplus` | 取证与情报各阶段耗时 |
+| `risk_provider_errors_total` | `provider` / `error` | RPC/取证失败类型 |
+| `goplus_checks_total` | `kind=address/token/phishing`、`result=hit/miss/error` | GoPlus 配额与命中率 |
+| `risk_cache_total` | `result=hit/miss` | 报告缓存效果 |
+
 ## 11. 命令行测试
 
 [`scripts/risk_cli.sh`](../scripts/risk_cli.sh) 把常用场景包成命令。前提:服务已启动;测真实交易/

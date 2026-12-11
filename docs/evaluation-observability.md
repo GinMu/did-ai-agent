@@ -75,7 +75,7 @@ L1 保证"代码没坏",L2 保证"任务能做对",L3 保证"线上看得见",L4
 | 信号 | 内容 | 用途 |
 | --- | --- | --- |
 | 日志(events) | 一次请求的关键节点:chat / tool_request / resume / tool_result / error | 复盘单次会话 |
-| 指标(metrics) | 计数与直方图:调用数、错误率、延迟、token | 看趋势与告警 |
+| 指标(metrics) | 计数与直方图:调用数、错误率、延迟、token;风险侧另有规则命中、provider 耗时、GoPlus 调用 | 看趋势与告警 |
 | 追踪(traces) | 一次请求内的 span:plan → llm → validate → tool → resume | 定位耗时与失败点 |
 
 ### 3.2 关键字段(所有信号共用维度)
