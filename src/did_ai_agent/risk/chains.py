@@ -3,10 +3,10 @@
 为什么要有这一层:`RpcSource` 之前写死了主网。加链不该改规则、不该改报告,
 只该在配置里多写一个 chain_id;而"哪些链启用"是部署决策,不是代码决策。
 
-公共端点(PublicNode)每条链一个域名,实测 chainId 见下表;元数据(合约验证状态)现在只有
-Ethereum 有稳定可用的 Blockscout 实例,BSC/Polygon 等先留空 —— 拿不到验证状态时规则会
-显式降级为 `unknown`,不会假装"没问题"。需要时通过 `DID_AI_RISK_CHAIN_OVERRIDES` 指到
-自己的 Blockscout/代理。
+公共端点(PublicNode)每条链一个域名,实测 chainId 见下表。元数据(合约验证状态):
+Ethereum 用 Blockscout,BSC/Polygon/Arbitrum/Optimism/Base/Avalanche/Gnosis/Scroll/Linea
+用 Sourcify(免 key)。拿不到时规则会显式降级为 `unknown`,不会假装"没问题";也可以用
+`DID_AI_RISK_CHAIN_OVERRIDES` 指到自己的 Blockscout/代理。
 """
 
 from __future__ import annotations
@@ -28,6 +28,8 @@ class ChainConfig:
     metadata_url: str | None
     native_symbol: str
     explorer: str | None = None
+    # blockscout: /api/v2/smart-contracts/{address};sourcify: /v2/contract/{chain}/{address}
+    metadata_kind: str = "blockscout"
 
 
 # 公共端点(PublicNode by Allnodes),无需 key、有限流;生产换自建节点只改这里/覆盖配置
@@ -44,7 +46,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=56,
         name="BNB Smart Chain",
         rpc_url="https://bsc-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="BNB",
         explorer="https://bscscan.com",
     ),
@@ -52,7 +55,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=137,
         name="Polygon",
         rpc_url="https://polygon-bor-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="POL",
         explorer="https://polygonscan.com",
     ),
@@ -60,7 +64,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=42161,
         name="Arbitrum One",
         rpc_url="https://arbitrum-one-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="ETH",
         explorer="https://arbiscan.io",
     ),
@@ -68,7 +73,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=10,
         name="Optimism",
         rpc_url="https://optimism-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="ETH",
         explorer="https://optimistic.etherscan.io",
     ),
@@ -76,7 +82,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=8453,
         name="Base",
         rpc_url="https://base-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="ETH",
         explorer="https://basescan.org",
     ),
@@ -84,7 +91,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=43114,
         name="Avalanche C-Chain",
         rpc_url="https://avalanche-c-chain-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="AVAX",
         explorer="https://snowtrace.io",
     ),
@@ -92,7 +100,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=100,
         name="Gnosis",
         rpc_url="https://gnosis-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="xDAI",
         explorer="https://gnosisscan.io",
     ),
@@ -100,7 +109,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=534352,
         name="Scroll",
         rpc_url="https://scroll-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="ETH",
         explorer="https://scrollscan.com",
     ),
@@ -108,7 +118,8 @@ KNOWN_CHAINS: dict[int, ChainConfig] = {
         chain_id=59144,
         name="Linea",
         rpc_url="https://linea-rpc.publicnode.com",
-        metadata_url=None,
+        metadata_url="https://sourcify.dev/server",
+        metadata_kind="sourcify",
         native_symbol="ETH",
         explorer="https://lineascan.build",
     ),
@@ -160,6 +171,7 @@ def _apply_overrides(
                 rpc_url=str(patch.get("rpc_url", "")),
                 metadata_url=None,
                 native_symbol=str(patch.get("native_symbol", "ETH")),
+                metadata_kind="blockscout",
             )
         unknown = set(patch) - {
             "name",
@@ -167,11 +179,19 @@ def _apply_overrides(
             "metadata_url",
             "native_symbol",
             "explorer",
+            "metadata_kind",
         }
         if unknown:
             raise ValueError(f"chain {chain_id} 的覆盖字段未知:{sorted(unknown)}")
-        chains[chain_id] = replace(base, **patch)
+        updated = replace(base, **patch)
+        if "metadata_url" in patch and "metadata_kind" not in patch:
+            updated = replace(updated, metadata_kind=_metadata_kind(updated.metadata_url))
+        chains[chain_id] = updated
     return chains
+
+
+def _metadata_kind(url: str | None) -> str:
+    return "sourcify" if url and "sourcify" in url else "blockscout"
 
 
 def build_chains(settings: Any) -> dict[int, ChainConfig]:

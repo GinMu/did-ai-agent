@@ -81,5 +81,24 @@ def test_describe_flags_metadata_availability():
     chains = build_chains(settings(risk_chains="1,56"))
     described = {item["chain_id"]: item for item in describe(chains)}
     assert described[1]["has_metadata"] is True
-    assert described[56]["has_metadata"] is False
+    assert described[56]["has_metadata"] is True
+    assert KNOWN_CHAINS[56].metadata_kind == "sourcify"
     assert KNOWN_CHAINS[137].native_symbol == "POL"
+
+
+def test_override_infers_metadata_kind():
+    chains = build_chains(
+        settings(
+            risk_chains="56",
+            risk_chain_overrides=('{"56": {"metadata_url": "https://my.blockscout.example"}}'),
+        )
+    )
+    assert chains[56].metadata_kind == "blockscout"
+
+    chains = build_chains(
+        settings(
+            risk_chains="56",
+            risk_chain_overrides=('{"56": {"metadata_url": "https://sourcify.dev/server"}}'),
+        )
+    )
+    assert chains[56].metadata_kind == "sourcify"

@@ -148,7 +148,7 @@ def test_chains_endpoint_reflects_configuration():
         app.state.runtime = previous
     ids = [chain["chain_id"] for chain in body["chains"]]
     assert ids == [1, 56]
-    assert next(c for c in body["chains"] if c["chain_id"] == 56)["has_metadata"] is False
+    assert next(c for c in body["chains"] if c["chain_id"] == 56)["has_metadata"] is True
 
 
 def test_sanctions_list_hit_uses_sanctioned_rule(tmp_path):

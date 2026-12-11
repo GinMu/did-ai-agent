@@ -37,11 +37,12 @@ calldata 识别:`allowed=True` 的 DAI permit 等价于无限额度。
 | chain_id | 链 | 元数据 |
 | --- | --- | --- |
 | 1 | Ethereum | Blockscout |
-| 56 / 137 / 42161 / 10 / 8453 / 43114 / 100 / 534352 / 59144 | BSC / Polygon / Arbitrum / Optimism / Base / Avalanche / Gnosis / Scroll / Linea | 未配置(可覆盖) |
+| 56 / 137 / 42161 / 10 / 8453 / 43114 / 100 / 534352 / 59144 | BSC / Polygon / Arbitrum / Optimism / Base / Avalanche / Gnosis / Scroll / Linea | Sourcify(免 key) |
 
-本地 [`compose.yaml`](../compose.yaml) 默认把 10 条链全部启用。BSC/Polygon 等要拿到验证状态,
-用 `DID_AI_RISK_CHAIN_OVERRIDES` 指向你自己的 Blockscout 或代理;否则"未验证合约"类规则会
-显式缺数据,而不是误判。
+本地 [`compose.yaml`](../compose.yaml) 默认把 10 条链全部启用。Ethereum 用 Blockscout,
+其余链用 Sourcify:404 表示"确实没验证"(判未验证),网络错误才降级为缺数据。想换成自建
+Blockscout,用 `DID_AI_RISK_CHAIN_OVERRIDES` 覆盖 `metadata_url`(URL 含 `sourcify` 时自动
+按 Sourcify 解析,也可以用 `metadata_kind` 显式指定)。
 
 链的选择和 origin 判定是两件事:`chain_id` 决定取证走哪条链,钓鱼域名库与链无关。
 

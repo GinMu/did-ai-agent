@@ -421,29 +421,58 @@ class RpcSource:
         key = (chain.chain_id, address)
         if key in self._meta_cache:
             return self._meta_cache[key]
+        base = chain.metadata_url.rstrip("/")
+        if chain.metadata_kind == "sourcify":
+            url = f"{base}/v2/contract/{chain.chain_id}/{address}?fields=all"
+        else:
+            url = f"{base}/api/v2/smart-contracts/{address}"
         try:
-            response = self._client.get(
-                f"{chain.metadata_url.rstrip('/')}/api/v2/smart-contracts/{address}"
-            )
+            response = self._client.get(url)
         except httpx.HTTPError:
             self._meta_cache[key] = {}
             return {}
+        if chain.metadata_kind == "sourcify":
+            meta = self._sourcify_meta(response)
+        else:
+            meta = self._blockscout_meta(response)
+        self._meta_cache[key] = meta
+        return meta
+
+    @staticmethod
+    def _blockscout_meta(response: Any) -> dict[str, Any]:
         if response.status_code != 200:
-            self._meta_cache[key] = {}
             return {}
         try:
             data = response.json()
         except ValueError:
-            self._meta_cache[key] = {}
             return {}
         if not isinstance(data, dict):
-            self._meta_cache[key] = {}
             return {}
-        meta = {
+        return {
             "verified": bool(data.get("is_verified")),
             "name": data.get("name"),
             "abi": data.get("abi") or [],
             "implementations": data.get("implementations") or [],
         }
-        self._meta_cache[key] = meta
-        return meta
+
+    @staticmethod
+    def _sourcify_meta(response: Any) -> dict[str, Any]:
+        # 404 = 这条链上确实没有验证记录;其他错误当成"没查到",让规则降级
+        if response.status_code == 404:
+            return {"verified": False, "name": None, "abi": [], "implementations": []}
+        if response.status_code != 200:
+            return {}
+        try:
+            data = response.json()
+        except ValueError:
+            return {}
+        if not isinstance(data, dict):
+            return {}
+        matched = data.get("match") in {"match", "exact_match"}
+        compilation = data.get("compilation") or {}
+        return {
+            "verified": matched,
+            "name": compilation.get("name") if isinstance(compilation, dict) else None,
+            "abi": data.get("abi") or [],
+            "implementations": [],
+        }

@@ -9,6 +9,7 @@ from did_ai_agent.risk import analyze
 from did_ai_agent.risk.abi import decode_input
 from did_ai_agent.risk.chains import KNOWN_CHAINS
 from did_ai_agent.risk.rpc import RpcSource
+from did_ai_agent.risk.schema import UnsignedTx
 from did_ai_agent.risk.source import (
     SourceUnavailable,
     TxNotFound,
@@ -51,7 +52,7 @@ class FakeClient:
         return Response({"jsonrpc": "2.0", "id": 1, "result": value})
 
     def get(self, url):
-        address = url.rsplit("/", 1)[-1]
+        address = url.split("?", 1)[0].rsplit("/", 1)[-1]
         return self._metadata.get(address, Response(status=404))
 
 
@@ -205,12 +206,13 @@ def test_enabled_chain_uses_its_own_rpc_and_degrades_without_metadata():
     facts = source(client, chain_ids=(1, 56)).fetch(TX, 56)
     assert client.post_urls[0] == KNOWN_CHAINS[56].rpc_url
     assert facts.chain_id == 56
-    assert facts.contracts[TOKEN].verified is None
+    # Sourcify 404 = 这条链上确实没有验证记录,不是"查不到"
+    assert facts.contracts[TOKEN].verified is False
 
     report = analyze(facts)
-    assert report.verdict.level == "unknown"
-    assert "contract_verification" in report.meta.missing
-    assert report.meta.tool_versions["metadata"] == "none"
+    assert report.verdict.level == "high"
+    assert "contract_verification" not in report.meta.missing
+    assert report.meta.tool_versions["metadata"] == "sourcify.dev"
 
 
 def test_build_fact_source_selects_rpc():
@@ -231,3 +233,30 @@ def test_endpoint_returns_rpc_report():
     body = resp.json()
     assert body["verdict"]["level"] == "high"
     assert body["meta"]["tool_versions"]["rpc"] == "ethereum-rpc.publicnode.com"
+
+
+def test_sourcify_metadata_marks_verified():
+    client = FakeClient(
+        rpc={"eth_getCode": "0x6080"},
+        metadata={
+            TOKEN: Response({"match": "exact_match", "compilation": {"name": "WBNB"}, "abi": []})
+        },
+    )
+    src = source(client, chain_ids=(56,))
+    facts = src.fetch_unsigned(
+        56,
+        UnsignedTx.model_validate({"from": USER, "to": TOKEN, "data": approve_input()}),
+    )
+    assert facts.contracts[TOKEN].verified is True
+    assert facts.contracts[TOKEN].name == "WBNB"
+    assert facts.tool_versions["metadata"] == "sourcify.dev"
+
+
+def test_sourcify_404_means_not_verified():
+    client = FakeClient(rpc={"eth_getCode": "0x6080"}, metadata={})
+    src = source(client, chain_ids=(56,))
+    facts = src.fetch_unsigned(
+        56,
+        UnsignedTx.model_validate({"from": USER, "to": TOKEN, "data": approve_input()}),
+    )
+    assert facts.contracts[TOKEN].verified is False
