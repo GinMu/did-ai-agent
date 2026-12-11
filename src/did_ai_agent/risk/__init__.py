@@ -28,6 +28,7 @@ from .source import (
     FactSourceError,
     SourceUnavailable,
     TxNotFound,
+    UnsignedRequiresRpc,
     UnsupportedChain,
     build_fact_source,
 )
@@ -51,6 +52,7 @@ __all__ = [
     "UnsignedTx",
     "TxFacts",
     "TxNotFound",
+    "UnsignedRequiresRpc",
     "UnsupportedChain",
     "Verdict",
     "VerdictLevel",

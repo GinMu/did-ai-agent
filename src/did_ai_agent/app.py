@@ -53,15 +53,16 @@ from .risk import (
     FactSourceError,
     SourceUnavailable,
     TxNotFound,
+    UnsignedRequiresRpc,
+    UnsignedTx,
     UnsupportedChain,
     build_fact_source,
 )
-from .risk import (
-    analyze as analyze_transaction,
-)
 from .risk.chains import ChainConfig, build_chains
 from .risk.chains import describe as describe_chains
-from .risk.origin import parse_origin
+from .risk.origin import InvalidOrigin
+from .risk.service import RiskService
+from .risk.tool_view import report_for_model
 from .sessions import InFlight, ResumeLedger, SessionStatus, SessionStore
 from .tools.registry import TOOLS
 
@@ -83,6 +84,7 @@ class Runtime:
     ledger: ResumeLedger
     inflight: InFlight
     fact_source: FactSource
+    risk: RiskService
     chains: dict[int, ChainConfig]
     intel: IntelStore
     goplus: GoPlusIntel | None
@@ -118,7 +120,28 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
             ttl_seconds=resolved.goplus_ttl_seconds,
             max_checks=resolved.goplus_max_checks,
         )
+    fact_source = build_fact_source(resolved, chains)
     metrics = Metrics()
+    holder: dict[str, Runtime] = {}
+
+    def analyze_transaction_tool(args: dict[str, Any], state: Any) -> dict[str, Any]:
+        runtime = holder["runtime"]
+        # 模型可以只调用工具不带参数:这时用钱包随 /chat 带来的上下文
+        merged = {**(state.get("context") or {}), **{k: v for k, v in args.items() if v}}
+        unsigned = merged.get("unsigned_tx")
+        try:
+            report = runtime.risk.analyze(
+                tx_hash=merged.get("tx_hash"),
+                unsigned_tx=(
+                    UnsignedTx.model_validate(unsigned) if isinstance(unsigned, dict) else None
+                ),
+                chain_id=int(merged.get("chain_id") or 1),
+                origin=merged.get("origin"),
+            )
+        except (FactSourceError, InvalidOrigin) as exc:
+            return {"error": str(exc)}
+        return report_for_model(report)
+
     graph = build_graph(
         chosen,
         resolved.max_turns,
@@ -127,8 +150,9 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         max_context_chars=resolved.context_max_chars,
         checkpointer=build_checkpointer(resolved),
         metrics=metrics,
+        local_tools={"analyze_transaction": analyze_transaction_tool},
     )
-    return Runtime(
+    runtime = Runtime(
         settings=resolved,
         planner=chosen,
         graph=graph,
@@ -137,13 +161,17 @@ def build_runtime(settings: Settings | None = None, planner: Planner | None = No
         sessions=SessionStore(resolved.session_ttl_seconds, resolved.session_max_count),
         ledger=ResumeLedger(resolved.audit_size),
         inflight=InFlight(),
-        fact_source=build_fact_source(resolved, chains),
+        fact_source=fact_source,
+        risk=None,  # 下面补;RiskService 读的是 runtime 引用
         chains=chains,
         intel=intel,
         goplus=goplus,
         metrics=metrics,
         pending_since={},
     )
+    runtime.risk = RiskService(runtime)
+    holder["runtime"] = runtime
+    return runtime
 
 
 LOG_FILE = configure_logging()
@@ -208,7 +236,9 @@ def _check_limit(rt: Runtime, session_id: str) -> JSONResponse | None:
     return None
 
 
-def _turn_body(rt: Runtime, session_id: str, message: str) -> dict[str, Any]:
+def _turn_body(
+    rt: Runtime, session_id: str, message: str, context: dict[str, Any] | None = None
+) -> dict[str, Any]:
     """新的一轮:换一个 turn_id,清掉上一轮的最终回答/错误。
 
     `context_turns <= 0`(默认)时连 history 一起清掉 —— 上一轮的工具结果不能
@@ -224,6 +254,7 @@ def _turn_body(rt: Runtime, session_id: str, message: str) -> dict[str, Any]:
         "guard_hits": 0,
         "turn_id": uuid4().hex[:12],
         "started_at": time.time(),
+        "context": context,
     }
     if rt.settings.context_turns <= 0:
         body["history"] = []
@@ -430,43 +461,31 @@ def risk_analyze(req: AnalyzeRequest) -> JSONResponse:
     """
     rt = _rt()
     try:
-        if req.unsigned_tx is not None:
-            handler = getattr(rt.fact_source, "fetch_unsigned", None)
-            if handler is None:
-                return _error(
-                    400, "unsigned_requires_rpc", "unsigned_tx 需要 rpc 数据源(不能是 fixture)"
-                )
-            facts = handler(req.chain_id, req.unsigned_tx)
-        else:
-            facts = rt.fact_source.fetch(str(req.tx_hash), req.chain_id)
+        report = rt.risk.analyze(
+            tx_hash=req.tx_hash,
+            unsigned_tx=req.unsigned_tx,
+            chain_id=req.chain_id,
+            origin=req.origin,
+        )
     except TxNotFound as exc:
         rt.metrics.inc("agent_errors_total", code="tx_not_found")
         return _error(404, "tx_not_found", str(exc))
+    except UnsignedRequiresRpc as exc:
+        rt.metrics.inc("agent_errors_total", code="unsigned_requires_rpc")
+        return _error(400, "unsigned_requires_rpc", str(exc))
     except SourceUnavailable as exc:
         rt.metrics.inc("agent_errors_total", code="source_unavailable")
         return _error(503, "source_unavailable", str(exc))
     except UnsupportedChain as exc:
         rt.metrics.inc("agent_errors_total", code="unsupported_chain")
         return _error(400, "unsupported_chain", str(exc))
+    except InvalidOrigin as exc:
+        rt.metrics.inc("agent_errors_total", code="invalid_origin")
+        return _error(400, "invalid_origin", str(exc))
     except FactSourceError as exc:
         rt.metrics.inc("agent_errors_total", code="invalid_tx_hash")
         return _error(400, "invalid_tx_hash", str(exc))
 
-    # origin 只看域名,和链无关;链由 req.chain_id 决定(1/56/137/…)
-    if req.origin:
-        try:
-            origin = parse_origin(req.origin)
-        except ValueError as exc:
-            rt.metrics.inc("agent_errors_total", code="invalid_origin")
-            return _error(400, "invalid_origin", str(exc))
-        facts = facts.model_copy(update={"origin": origin.url, "origin_domain": origin.domain})
-
-    # 情报库缺失/未更新时 enrich 会把 intel_loaded 标成 False,规则据此降级
-    facts = rt.intel.enrich(facts)
-    if rt.goplus is not None:
-        facts = rt.goplus.enrich(facts)
-    report = analyze_transaction(facts)
-    rt.metrics.inc("agent_risk_analysis_total", verdict=report.verdict.level.value)
     return JSONResponse(report.model_dump(mode="json"))
 
 
@@ -517,7 +536,8 @@ def chat(req: ChatRequest) -> StreamingResponse | JSONResponse:
         rt.inflight.leave(req.session_id)
         raise
 
-    body = _turn_body(rt, req.session_id, req.message)
+    context = req.context.model_dump(mode="json", exclude_none=True) if req.context else None
+    body = _turn_body(rt, req.session_id, req.message, context)
     trace_id = str(body["turn_id"])
     rt.audit.record(req.session_id, "chat", detail={"chars": len(req.message)})
     log_chat(req.session_id, trace_id, len(req.message))

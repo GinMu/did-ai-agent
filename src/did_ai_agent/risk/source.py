@@ -30,6 +30,10 @@ class UnsupportedChain(FactSourceError):
     """链没接(公共端点目前只接主网)。"""
 
 
+class UnsignedRequiresRpc(FactSourceError):
+    """待签交易需要 rpc 源(它要查当前链上状态)。"""
+
+
 class FactSource(Protocol):
     def fetch(self, tx_hash: str, chain_id: int) -> TxFacts: ...
 

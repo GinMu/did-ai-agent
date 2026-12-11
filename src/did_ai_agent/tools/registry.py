@@ -102,6 +102,31 @@ READ_TOOLS: tuple[Tool, ...] = (
         params=_obj({}),
     ),
     Tool(
+        name="analyze_transaction",
+        kind="read",
+        description=(
+            "分析一笔**已上链交易**的风险(只读):返回等级、发现、证据与建议。"
+            "当用户问某笔交易是否安全/有没有风险/会不会被盗、或给出 0x… 交易哈希时使用。"
+            "不清楚链时用 chain_id=1;用户提到 BSC/Polygon 等再用对应链。"
+            "如果钱包上下文里已经带了交易,可以不传参数直接调用。"
+        ),
+        params=_obj(
+            {
+                "tx_hash": {"type": "string", "description": "0x… 交易哈希;上下文已有可省略"},
+                "chain_id": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "description": "链 ID:1/56/137/42161/10/8453/43114/100/534352/59144,默认 1",
+                },
+                "origin": {
+                    "type": "string",
+                    "description": "可选:发起这笔交易的 dApp URL/域名,用于判断钓鱼站",
+                },
+            }
+        ),
+        local=True,
+    ),
+    Tool(
         name="query_knowledge",
         kind="read",
         description=(

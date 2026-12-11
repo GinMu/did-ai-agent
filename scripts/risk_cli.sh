@@ -19,6 +19,14 @@ DANGEROUS="${DANGEROUS:-0x0330070fd38ec3bb94f58fa55d40368271e9e54a}"
 ORIGIN="${ORIGIN:-}"
 
 post() { curl -sS -X POST "$BASE/risk/analyze" -H 'content-type: application/json' -d "$1"; }
+chat_post() { curl -sS -N -X POST "$BASE/chat" -H 'content-type: application/json' -d "$1"; }
+show_sse() {
+    while IFS= read -r line; do
+        case "$line" in
+            data:*) printf '%s\n' "${line#data: }" | "$JQ" -c '{type, text, tool, kind, error}' 2>/dev/null || echo "$line" ;;
+        esac
+    done
+}
 origin_field() { [ -n "${ORIGIN:-}" ] && printf ',"origin":"%s"' "$ORIGIN" || true; }
 show() { "$JQ" . 2>/dev/null || cat; }
 section() { printf '\n=== %s\n' "$1"; }
@@ -91,6 +99,15 @@ unsigned_transfer() {
     post "{\"chain_id\":$CHAIN$(origin_field),\"unsigned_tx\":{\"from\":\"$SENDER\",\"to\":\"$TOKEN\",\"data\":\"0xa9059cbb${padded_to}${amount}\"}}" | show
 }
 
+agent_unsigned() {
+    # 走 /chat:钱包上下文带 unsigned_tx,Agent 内部调用 analyze_transaction
+    padded_spender=$(pad_address "$SPENDER")
+    max=$(max_word)
+    body="{\"session_id\":\"cli-agent-$$\",\"message\":\"这笔待签交易有风险吗?\",\"context\":{\"chain_id\":$CHAIN$(origin_field),\"unsigned_tx\":{\"from\":\"$SENDER\",\"to\":\"$TOKEN\",\"data\":\"0x095ea7b3${padded_spender}${max}\"}}}"
+    section "agent unsigned tx (chat)"
+    chat_post "$body" | show_sse
+}
+
 phishing_origin() {
     ORIGIN="${ORIGIN:-claim-paws.community}"
     section "unsigned approve from phishing origin $ORIGIN"
@@ -116,6 +133,7 @@ case "${1:-help}" in
     unsigned-approve) unsigned_approve ;;
     unsigned-operator) unsigned_operator ;;
     phishing-origin) phishing_origin ;;
+    agent-unsigned) agent_unsigned ;;
     transfer-dangerous) transfer_dangerous ;;
     approve-dangerous) approve_dangerous ;;
     dangerous-address) dangerous_address ;;
@@ -132,6 +150,7 @@ case "${1:-help}" in
         transfer_dangerous
         approve_dangerous
         phishing_origin
+        agent_unsigned
         errors
         ;;
     *)
@@ -144,6 +163,7 @@ usage: BASE=http://127.0.0.1:8099 sh $0 <command>
   unsigned-approve      # 待签无限授权(rpc 源)
   unsigned-operator     # 待签 setApprovalForAll 给 EOA(rpc 源,稳定判 High)
   phishing-origin       # 待签授权 + 钓鱼 origin(rpc 源,预期 Critical)
+  agent-unsigned        # 走 /chat + 钱包上下文,Agent 内部调用风险工具
   dangerous-address     # 用转账探测危险地址(实际调用 /risk/analyze)
   transfer-dangerous    # 待签转账给危险地址(rpc 源,需情报库)
   intel-lookup          # 只查情报库(调试用,不走 analyze)

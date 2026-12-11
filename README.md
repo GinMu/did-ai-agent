@@ -77,7 +77,7 @@ curl -s localhost:8099/healthz | jq     # planner 应显示 LangChainPlanner
 
 | 顺序 | 文件 | 看什么 |
 | --- | --- | --- |
-| 1 | `src/did_ai_agent/tools/registry.py` | 11 个工具的白名单。除 `query_knowledge`(本地检索)外,**服务端一个都不执行**,只描述"钱包能做什么" |
+| 1 | `src/did_ai_agent/tools/registry.py` | 12 个工具的白名单。除 `query_knowledge`、`analyze_transaction`(服务端只读)外,**服务端一个都不执行**,只描述"钱包能做什么" |
 | 2 | `src/did_ai_agent/planner.py` | `Plan` / `Delta` 两个数据类和两种规划器。真实模型的 `iter_plan()` 是"流式 + 工具调用"的核心 |
 | 3 | `src/did_ai_agent/graph.py` | 三个节点 `plan / request_tool / finish`。**看懂 `interrupt()` 就懂了一半** |
 | 4 | `src/did_ai_agent/app.py` | SSE 翻译层:把图的 `updates` 与 `custom` 两种流翻译成 4 种事件 |
@@ -139,6 +139,15 @@ data: {"type":"done"}
 
 ```json
 { "session_id": "u1-s1", "message": "我有哪些快过期的凭证?" }
+```
+
+钱包可以额外带 `context`(可选):`tx_hash` 或 `unsigned_tx`(二选一)、`chain_id`、`origin`。
+Agent 在需要分析交易时会把这笔交易交给只读工具 `analyze_transaction`,不需要钱包再单独调
+`/risk/analyze`:
+
+```json
+{ "session_id": "u1-s1", "message": "这笔待签交易有风险吗?", "context": {
+    "chain_id": 1, "unsigned_tx": { "from": "0x…", "to": "0x…", "data": "0x095ea7b3…" } } }
 ```
 
 返回 SSE,每行 `data: {json}`,事件只有四种:
@@ -210,6 +219,7 @@ data: {"type":"done"}
 | `list_nfts` | |
 | `get_dapp_grants` | |
 | `query_knowledge`(本地语料,服务端跑) | |
+| `analyze_transaction`(服务端只读,风险分析) | |
 
 ## 文档格式约定(避免 VSCode 告警)
 

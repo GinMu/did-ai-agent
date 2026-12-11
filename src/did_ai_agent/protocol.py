@@ -11,10 +11,22 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from .risk.schema import UnsignedTx
+
+
+class TxContext(BaseModel):
+    """钱包随消息带上的交易上下文:已上链交易或待签交易,二选一。"""
+
+    tx_hash: str | None = Field(default=None, max_length=200)
+    unsigned_tx: UnsignedTx | None = None
+    chain_id: int = Field(default=1, ge=1)
+    origin: str | None = Field(default=None, max_length=2048)
+
 
 class ChatRequest(BaseModel):
     session_id: str = Field(min_length=1, max_length=128)
     message: str = Field(min_length=1, max_length=4000)
+    context: TxContext | None = None
 
 
 class ResumeRequest(BaseModel):

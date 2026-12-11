@@ -6,6 +6,10 @@ from dataclasses import dataclass
 from urllib.parse import urlsplit
 
 
+class InvalidOrigin(ValueError):
+    """origin 不是合法域名。"""
+
+
 @dataclass(frozen=True)
 class Origin:
     url: str
@@ -16,12 +20,12 @@ def parse_origin(value: str) -> Origin:
     """接受完整 URL 或裸域名;只保留 URL 原文与规范化后的 hostname。"""
     text = str(value or "").strip()
     if not text:
-        raise ValueError("origin 不能为空")
+        raise InvalidOrigin("origin 不能为空")
     candidate = text if "://" in text else f"http://{text}"
     parsed = urlsplit(candidate)
     host = (parsed.hostname or "").lower().rstrip(".")
     if not host or "." not in host:
-        raise ValueError(f"origin 不是合法域名:{value!r}")
+        raise InvalidOrigin(f"origin 不是合法域名:{value!r}")
     return Origin(url=text, domain=host)
 
 
