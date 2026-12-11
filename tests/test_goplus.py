@@ -317,3 +317,22 @@ def test_phishing_failure_degrades(tmp_path):
     )
     enriched = intel.enrich(facts)
     assert "goplus_phishing" in enriched.intel_missing
+
+
+def test_clean_remote_check_satisfies_domain_intel(tmp_path):
+    http = RoutingHTTP(phishing=0)
+    intel = GoPlusIntel(_store(tmp_path), anon(http))
+    facts = _facts(
+        origin="https://new-site.example",
+        origin_domain="new-site.example",
+        origin_flagged=False,
+        origin_intel_loaded=False,
+        contracts={A: {"address": A, "is_contract": True, "verified": True}},
+        simulation={"succeeded": True, "asset_changes": [], "portfolio_value_usd": 100.0},
+    )
+    enriched = intel.enrich(facts)
+    assert enriched.origin_intel_loaded is True
+    assert "goplus_phishing" not in enriched.intel_missing
+
+    report = analyze(TxFacts.model_validate(enriched.model_dump()))
+    assert report.verdict.level == "info"

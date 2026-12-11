@@ -78,7 +78,7 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
 | 情况 | 结果 |
 | --- | --- |
 | 命中钓鱼域名库 | `critical` + `phishing-origin`,证据带 origin/domain/list/reason |
-| origin 传了、但域名库没有数据 | `unknown`,missing `domain_intel`(没查过不等于安全) |
+| origin 传了、本地域名库没有数据 | GoPlus 远端查成功(命中或排除)就按结果;两个源都没查成才 `unknown`(`domain_intel` / `goplus_phishing`) |
 | 不传 origin | 不做这项判断,也不产生 missing |
 
 域名库和链无关:同一条钓鱼域名在 10 条 EVM 链上都算命中;`chain_id` 只决定取证走哪条链。
@@ -109,7 +109,8 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
   命中蜜罐、owner 可改余额、可增发、可暂停、高税等 → 规则 `risky-token`;
   结果同样按地址缓存,单笔最多查 `DID_AI_GOPLUS_MAX_TOKEN_CHECKS` 个;
 - **钓鱼站点兜底** `GET /api/v1/phishing_site`:本地域名库没命中时再查一次,命中即
-  `phishing-origin`;查询失败会记 `missing: ["goplus_phishing"]`,报告降级而不是判安全。
+  `phishing-origin`;成功排除也算"查过了"(不再因本地库空而 missing),查询失败才记
+  `missing: ["goplus_phishing"]`,报告降级而不是判安全。
 
 本地 [`compose.yaml`](../compose.yaml) 为了方便测试,默认 `DID_AI_GOPLUS_ENABLED=true` 且
 `DID_AI_RISK_SOURCE=rpc`(匿名 GoPlus,无需 key);服务本身和 `.env.example` 的默认仍是

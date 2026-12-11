@@ -321,10 +321,12 @@ class GoPlusIntel:
 
         origin_updates: dict[str, Any] = {}
         origin_missing = False
+        origin_checked = False
         if facts.origin and not facts.origin_flagged:
             domain = facts.origin_domain or facts.origin
             cached, fresh = self._store.get_remote_check(domain, 0, "goplus-phishing")
             if fresh:
+                origin_checked = True
                 if cached:
                     origin_updates = {
                         "origin_flagged": True,
@@ -337,6 +339,7 @@ class GoPlusIntel:
                 except GoPlusError:
                     origin_missing = True
                 else:
+                    origin_checked = True
                     self._store.put_remote_check(
                         domain,
                         0,
@@ -350,6 +353,10 @@ class GoPlusIntel:
                             "origin_reason": "GoPlus 钓鱼站点",
                             "origin_source": "goplus-phishing",
                         }
+
+        if origin_checked:
+            # 远端查成功(命中或排除)就算"这块查过了",不再因为本地库空而 missing
+            origin_updates.setdefault("origin_intel_loaded", True)
 
         if token_missing:
             missing.append("token_security")
