@@ -127,7 +127,8 @@ B 线尤其需要:风险报告一旦给出"低风险",用户是会拿真金白�
 也无从续跑。文档里 M7 指的就是这件事,但它同时是**正确性问题**,不只是内存问题。
 
 **做法**:checkpointer 换 `SqliteSaver`(单机)或 Postgres(多实例);加 `DID_AI_SESSION_TTL`;
-超时会话返回 410 并提示"会话已过期,请重新开始"。
+超时会话返回 410 并提示"会话已过期,请重新开始"。多实例要外置哪些状态、怎么分阶段,见
+[`docs/multi-instance.md`](multi-instance.md)。
 
 **验收**:重启进程后 `/resume` 仍能续跑;超时会话返回 410。
 
@@ -233,9 +234,9 @@ SSE 只有四种事件是好设计,但要能长期演进,还缺:事件 `schemaVe
 | 本地 compose 部署 + 命令行测试脚本 | `compose.yaml`、`scripts/risk_cli.sh` |
 | `POST /risk/analyze` | `src/did_ai_agent/app.py` |
 
-下一步:交易模拟(Tenderly 或自建 fork)→ SlowMist 深查 / 更多仍在更新的地址情报;
-BSC/Polygon 的元数据源(Blockscout/代理)接上之前,这些链的"未验证合约"规则只会降级。把外部字段喂给
-模型之前要先解冻 W7(不可信字段的信封与白名单);模拟供应商的选型见业务文档 B2。
+下一步:交易模拟(Tenderly 或自建 fork)→ SlowMist 深查 / 更多仍在更新的地址情报。
+BSC/Polygon 等 9 条链的元数据已经接上 Sourcify,W7 结果信封也已落地;模拟供应商的选型见业务
+文档 B2。多实例生产化的方案与验收见 [`docs/multi-instance.md`](multi-instance.md)。
 
 | 能力 | A 线(DID 助手) | B 线(交易风险) |
 | --- | --- | --- |

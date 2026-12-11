@@ -274,4 +274,5 @@ uv run ruff format --check .
 - [ ] P3:dApp 页面风险摘要(页面内容按数据处理)
 - [ ] P4:后台事件 → 一句话解释
 
-接下来做什么、按什么顺序做,见 [`docs/roadmap.md`](docs/roadmap.md)。
+接下来做什么、按什么顺序做,见 [`docs/roadmap.md`](docs/roadmap.md);
+生产多实例的现状、外置状态清单与分阶段方案见 [`docs/multi-instance.md`](docs/multi-instance.md)。
