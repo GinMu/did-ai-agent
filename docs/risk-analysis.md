@@ -112,6 +112,10 @@ eth-labels 为 MIT,这里只在本机消费、不转售。
   `phishing-origin`;成功排除也算"查过了"(不再因本地库空而 missing),查询失败才记
   `missing: ["goplus_phishing"]`,报告降级而不是判安全。
 
+**风险结果会落库**(实时查询或缓存命中都会写),不只是 24 小时 TTL 缓存:地址进 `flags`(source=`goplus`)、钓鱼域名进
+`domains`(source=`goplus-phishing`)、代币进 `token_risks`。之后的分析(包括 GoPlus 关闭或
+TTL 过期)仍会命中本地风险,不会重新变成 `unknown`;`GET /risk/intel` 会显示 `token_risks` 数量。
+
 本地 [`compose.yaml`](../compose.yaml) 为了方便测试,默认 `DID_AI_GOPLUS_ENABLED=true` 且
 `DID_AI_RISK_SOURCE=rpc`(匿名 GoPlus,无需 key);服务本身和 `.env.example` 的默认仍是
 关闭/离线,生产按需配置。

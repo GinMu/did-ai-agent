@@ -336,3 +336,75 @@ def test_clean_remote_check_satisfies_domain_intel(tmp_path):
 
     report = analyze(TxFacts.model_validate(enriched.model_dump()))
     assert report.verdict.level == "info"
+
+
+def test_risky_address_is_persisted_locally(tmp_path):
+    db = _store(tmp_path)
+    http = FakeHTTP({"phishing_activities": "1"})
+    GoPlusIntel(db, client(http)).enrich(_facts())
+
+    hit = db.flag(A, 1)
+    assert hit is not None and hit.source == "goplus"
+    local = db.enrich(_facts())
+    assert local.address_flag_sources[A] == "goplus"
+    assert "钓鱼活动" in local.address_flags[A]
+
+
+def test_risky_token_is_persisted_locally(tmp_path):
+    db = _store(tmp_path)
+    http = RoutingHTTP(token_flags={"is_honeypot": "1"})
+    facts = _facts(contracts={A: {"address": A, "is_contract": True, "verified": True}})
+    GoPlusIntel(db, anon(http), max_token_checks=1).enrich(facts)
+
+    assert db.token_risk(A, 1) == ["is_honeypot"]
+    assert db.stats()["token_risks"] == 1
+    local = db.enrich(facts)
+    assert local.token_flags[A] == ["is_honeypot"]
+
+
+def test_phishing_domain_is_persisted_locally(tmp_path):
+    db = _store(tmp_path)
+    http = RoutingHTTP(phishing=1)
+    facts = _facts(
+        origin="https://new-phish.example/claim",
+        origin_domain="new-phish.example",
+        origin_flagged=False,
+        origin_intel_loaded=False,
+    )
+    GoPlusIntel(db, anon(http)).enrich(facts)
+
+    hit = db.domain_flag("new-phish.example")
+    assert hit is not None and hit.source == "goplus-phishing"
+    local = db.enrich(facts)
+    assert local.origin_flagged is True
+    assert local.origin_source == "goplus-phishing"
+
+
+def test_persisted_token_risk_skips_remote_call(tmp_path):
+    db = _store(tmp_path)
+    facts = _facts(contracts={A: {"address": A, "is_contract": True, "verified": True}})
+    first = RoutingHTTP(token_flags={"is_honeypot": "1"})
+    GoPlusIntel(db, anon(first), max_token_checks=1).enrich(facts)
+    assert any("token_security" in url for url in first.gets)
+
+    second = RoutingHTTP(token_flags={})
+    enriched = GoPlusIntel(db, anon(second), max_token_checks=1).enrich(facts)
+    assert enriched.token_flags[A] == ["is_honeypot"]
+    assert not any("token_security" in url for url in second.gets)
+
+
+def test_cache_hits_are_persisted_too(tmp_path):
+    db = _store(tmp_path)
+    db.put_remote_check(A, 1, "goplus-token", ["is_honeypot"], 3600)
+    db.put_remote_check("cached-phish.example", 0, "goplus-phishing", ["phishing"], 3600)
+    facts = _facts(
+        contracts={A: {"address": A, "is_contract": True, "verified": True}},
+        origin="https://cached-phish.example/claim",
+        origin_domain="cached-phish.example",
+        origin_flagged=False,
+        origin_intel_loaded=False,
+    )
+    GoPlusIntel(db, anon(RoutingHTTP()), max_token_checks=1).enrich(facts)
+
+    assert db.token_risk(A, 1) == ["is_honeypot"]
+    assert db.domain_flag("cached-phish.example") is not None

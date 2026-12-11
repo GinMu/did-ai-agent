@@ -24,8 +24,8 @@ from typing import Any
 
 import httpx
 
-from ..risk.facts import TxFacts, counterparties
-from .store import IntelStore
+from ..risk.facts import TxFacts, counterparties, token_addresses
+from .store import DomainFlag, Flag, IntelStore
 
 SOURCE = "goplus"
 
@@ -229,22 +229,6 @@ class GoPlusClient:
         return payload
 
 
-def _token_candidates(facts: TxFacts) -> list[str]:
-    """可能被当作代币查询的地址:to、调用目标、授权/operator 里的 token。"""
-    tokens: list[str] = []
-    for address in (
-        facts.to,
-        *(call.target for call in facts.calls),
-        *(approval.token for approval in facts.approvals),
-        *(item.token for item in facts.operator_approvals),
-    ):
-        if address:
-            lowered = address.lower()
-            if lowered not in tokens:
-                tokens.append(lowered)
-    return tokens
-
-
 class GoPlusIntel:
     """把 GoPlus 查询结果合并进 facts;带本地缓存与每笔交易调用上限。"""
 
@@ -292,20 +276,31 @@ class GoPlusIntel:
                 checked += 1
                 self._store.put_remote_check(address, facts.chain_id, SOURCE, reasons, self._ttl)
             if reasons:
-                flags[address] = "GoPlus 标记:" + "、".join(reasons)
+                reason = "GoPlus 标记:" + "、".join(reasons)
+                flags[address] = reason
                 flag_sources[address] = SOURCE
+                # 风险结果落库:TTL 过期或 GoPlus 关掉后仍然是本地情报
+                self._store.remember_flags(
+                    SOURCE,
+                    [Flag(address=address, chain_id=facts.chain_id, reason=reason, source=SOURCE)],
+                )
 
         token_flags = dict(facts.token_flags)
         token_missing = False
-        for token in _token_candidates(facts):
+        for token in token_addresses(facts):
             if token in token_flags:
                 continue
             if len(token_flags) >= self._max_token_checks:
                 break
+            local_flags = self._store.token_risk(token, facts.chain_id)
+            if local_flags:
+                token_flags[token] = local_flags
+                continue
             cached, fresh = self._store.get_remote_check(token, facts.chain_id, "goplus-token")
             if fresh:
                 if cached:
                     token_flags[token] = cached
+                    self._store.remember_token_risk(token, facts.chain_id, cached, "goplus-token")
                 continue
             contract = facts.contracts.get(token)
             if contract is not None and contract.is_contract is False:
@@ -318,6 +313,7 @@ class GoPlusIntel:
             self._store.put_remote_check(token, facts.chain_id, "goplus-token", found, self._ttl)
             if found:
                 token_flags[token] = found
+                self._store.remember_token_risk(token, facts.chain_id, found, "goplus-token")
 
         origin_updates: dict[str, Any] = {}
         origin_missing = False
@@ -333,6 +329,16 @@ class GoPlusIntel:
                         "origin_reason": "GoPlus 钓鱼站点",
                         "origin_source": "goplus-phishing",
                     }
+                    self._store.remember_domains(
+                        "goplus-phishing",
+                        [
+                            DomainFlag(
+                                domain=domain,
+                                reason="GoPlus 钓鱼站点",
+                                source="goplus-phishing",
+                            )
+                        ],
+                    )
             else:
                 try:
                     hit = self._client.phishing_site(facts.origin)
@@ -353,6 +359,16 @@ class GoPlusIntel:
                             "origin_reason": "GoPlus 钓鱼站点",
                             "origin_source": "goplus-phishing",
                         }
+                        self._store.remember_domains(
+                            "goplus-phishing",
+                            [
+                                DomainFlag(
+                                    domain=domain,
+                                    reason="GoPlus 钓鱼站点",
+                                    source="goplus-phishing",
+                                )
+                            ],
+                        )
 
         if origin_checked:
             # 远端查成功(命中或排除)就算"这块查过了",不再因为本地库空而 missing

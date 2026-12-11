@@ -21,7 +21,7 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
-from ..risk.facts import TxFacts, counterparties
+from ..risk.facts import TxFacts, counterparties, token_addresses
 from ..risk.origin import domain_candidates
 
 _SCHEMA = """
@@ -51,6 +51,14 @@ CREATE TABLE IF NOT EXISTS domains (
     reason TEXT NOT NULL,
     source TEXT NOT NULL,
     PRIMARY KEY (domain, source)
+);
+CREATE TABLE IF NOT EXISTS token_risks (
+    token TEXT NOT NULL,
+    chain_id INTEGER NOT NULL,
+    flags TEXT NOT NULL,
+    source TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (token, chain_id, source)
 );
 CREATE TABLE IF NOT EXISTS remote_checks (
     address TEXT NOT NULL,
@@ -197,6 +205,7 @@ class IntelStore:
         flags: dict[str, str] = {}
         flag_sources: dict[str, str] = {}
         labels: dict[str, str] = {}
+        token_flags = dict(facts.token_flags)
         if self._conn is not None:
             for address, _role in counterparties(facts):
                 hit = self.flag(address, facts.chain_id)
@@ -206,6 +215,12 @@ class IntelStore:
                 label = self.label(address, facts.chain_id)
                 if label:
                     labels[address] = label.name
+            for token in token_addresses(facts):
+                if token in token_flags:
+                    continue
+                hit_flags = self.token_risk(token, facts.chain_id)
+                if hit_flags:
+                    token_flags[token] = hit_flags
         origin_updates: dict[str, Any] = {}
         if facts.origin_domain:
             hit = self.domain_flag(facts.origin_domain)
@@ -220,11 +235,66 @@ class IntelStore:
                 "address_flags": flags,
                 "address_flag_sources": flag_sources,
                 "address_labels": labels,
+                "token_flags": token_flags,
                 "intel_loaded": self._conn is not None,
                 "intel_missing": [] if self._conn is not None else ["address_intel"],
                 **origin_updates,
             }
         )
+
+    # ── 风险落库:GoPlus 查到的风险不再只留在 TTL 缓存里 ─────────────────
+    def remember_flags(self, source: str, flags: list[Flag]) -> None:
+        if self._conn is None or not flags:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO flags "
+                "(address, chain_id, reason, source) VALUES (?, ?, ?, ?)",
+                [(item.address.lower(), item.chain_id, item.reason, source) for item in flags],
+            )
+
+    def remember_domains(self, source: str, domains: list[DomainFlag]) -> None:
+        if self._conn is None or not domains:
+            return
+        with self._lock, self._conn:
+            self._conn.executemany(
+                "INSERT OR REPLACE INTO domains (domain, reason, source) VALUES (?, ?, ?)",
+                [(item.domain.lower(), item.reason, source) for item in domains],
+            )
+
+    def remember_token_risk(self, token: str, chain_id: int, flags: list[str], source: str) -> None:
+        if self._conn is None or not flags:
+            return
+        with self._lock, self._conn:
+            self._conn.execute(
+                """
+                INSERT OR REPLACE INTO token_risks (token, chain_id, flags, source, updated_at)
+                VALUES (?, ?, ?, ?, ?)
+                """,
+                (
+                    token.lower(),
+                    chain_id,
+                    json.dumps(flags),
+                    source,
+                    datetime.now(UTC).isoformat(timespec="seconds"),
+                ),
+            )
+
+    def token_risk(self, token: str, chain_id: int) -> list[str]:
+        if self._conn is None:
+            return []
+        with self._lock:
+            row = self._conn.execute(
+                "SELECT flags FROM token_risks WHERE token = ? AND chain_id = ? LIMIT 1",
+                (token.lower(), chain_id),
+            ).fetchone()
+        if not row:
+            return []
+        try:
+            flags = json.loads(row[0])
+        except json.JSONDecodeError:
+            return []
+        return flags if isinstance(flags, list) else []
 
     # ── 远端查询缓存(GoPlus 等按次计费的来源)─────────────────────────
     def get_remote_check(self, address: str, chain_id: int, source: str) -> tuple[list[str], bool]:
@@ -286,12 +356,14 @@ class IntelStore:
                 "flags": 0,
                 "labels": 0,
                 "domains": 0,
+                "token_risks": 0,
                 "sources": [],
             }
         with self._lock:
             flags = self._conn.execute("SELECT COUNT(*) FROM flags").fetchone()[0]
             labels = self._conn.execute("SELECT COUNT(*) FROM labels").fetchone()[0]
             domains = self._conn.execute("SELECT COUNT(*) FROM domains").fetchone()[0]
+            token_risks = self._conn.execute("SELECT COUNT(*) FROM token_risks").fetchone()[0]
             rows = self._conn.execute(
                 "SELECT source, etag, fetched_at, items FROM meta ORDER BY source"
             ).fetchall()
@@ -301,6 +373,7 @@ class IntelStore:
             "flags": flags,
             "labels": labels,
             "domains": domains,
+            "token_risks": token_risks,
             "sources": [
                 {"source": row[0], "etag": row[1], "fetched_at": row[2], "items": row[3]}
                 for row in rows

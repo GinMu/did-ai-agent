@@ -164,3 +164,19 @@ def counterparties(facts: TxFacts) -> list[tuple[str, str]]:
             seen.add(address)
             unique.append((address, role))
     return unique
+
+
+def token_addresses(facts: TxFacts) -> list[str]:
+    """可能被当作代币查询的地址:to、调用目标、授权/operator 里的 token。"""
+    tokens: list[str] = []
+    for address in (
+        facts.to,
+        *(call.target for call in facts.calls),
+        *(approval.token for approval in facts.approvals),
+        *(item.token for item in facts.operator_approvals),
+    ):
+        if address:
+            lowered = address.lower()
+            if lowered not in tokens:
+                tokens.append(lowered)
+    return tokens
