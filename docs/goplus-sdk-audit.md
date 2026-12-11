@@ -35,7 +35,7 @@
 | --- | --- | --- |
 | 生成代码的顶层包名 | 安装后会引入顶层 `swagger_client`,可能与其它 Swagger 生成包冲突 | 本项目没有同名依赖;升级时检查 `pip check`/导入冲突 |
 | 默认无超时 | `rest.py` 不传 `_request_timeout` 时 `timeout=None` | 封装层每次调用都传 `_request_timeout=self._timeout` |
-| Authorization 格式 | SDK 直接把传入字符串放进 `Authorization`,不会自动加 `Bearer ` | 封装层统一传 `Bearer <token>`;匿名模式传 `None` |
+| Authorization 格式 | SDK 直接把传入字符串放进 `Authorization`,不会自动加 `Bearer` | 封装层统一传 `Bearer <token>`;匿名模式传 `None` |
 | 低社区关注度 | 仓库约 13 stars,审计者少 | 固定精确版本,`uv.lock` 记录 wheel/sdist 哈希;升级需 review |
 | DEBUG 日志 | 响应体可能包含查询地址/代币数据 | 生产日志级别保持 INFO;不要把 SDK logger 开到 DEBUG |
 | 匿名模式隐私 | 查询地址/URL 会发给 GoPlus | 与原先直接 HTTP 调用一致;敏感场景用自建代理或关闭 GoPlus |
