@@ -9,11 +9,14 @@ services:
     build: .
     image: did-ai-agent:local
     ports:
-      - "${PORT:-8099}:8099"
+      - "127.0.0.1:${PORT:-8099}:8099"
     environment:
-      # 演示用假模型:风险分析不需要 LLM
-      DID_AI_PLANNER: fake
-      DID_AI_MODEL: ""
+      # 默认假模型;本地 .env 配了 langchain 时自动用真实模型(需要 DID_AI_API_KEY)
+      DID_AI_PLANNER: ${DID_AI_PLANNER:-fake}
+      DID_AI_MODEL: ${DID_AI_MODEL:-}
+      DID_AI_BASE_URL: ${DID_AI_BASE_URL:-}
+      DID_AI_API_KEY: ${DID_AI_API_KEY:-}
+      DID_AI_TEMPERATURE: ${DID_AI_TEMPERATURE:-0}
       DID_AI_CHECKPOINT_BACKEND: sqlite
       DID_AI_CHECKPOINT_PATH: /app/data/checkpoints.sqlite
       DID_AI_INTEL_DB: /app/data/intel/intel.sqlite
