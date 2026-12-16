@@ -37,6 +37,10 @@ docker build -t did-ai-agent .
 docker run --rm -p 8099:8099 -v did-ai-data:/app/data did-ai-agent
 ```
 
+首次启动时如果数据卷里还没有情报库,entrypoint 会自动执行一次
+`scripts/update_intel.py`(首次下载约需几十秒);已有数据则只做快速检查。
+设置 `DID_AI_INTEL_BOOTSTRAP=0` 可关闭这一步。
+
 镜像自带 `HEALTHCHECK`;想确认它"不只是能构建、还能跑",用同一个脚本:
 
 ```sh

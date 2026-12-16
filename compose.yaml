@@ -25,6 +25,8 @@ services:
       DID_AI_RISK_CHAINS: "${DID_AI_RISK_CHAINS:-1,56,137,42161,10,8453,43114,100,534352,59144}"
       # 默认开启 GoPlus(匿名模式,无需 key);登录配额用 DID_AI_GOPLUS_APP_KEY/SECRET
       DID_AI_GOPLUS_ENABLED: ${DID_AI_GOPLUS_ENABLED:-true}
+      # 空库时启动前自动跑 update_intel.py;设为 0 可禁用
+      DID_AI_INTEL_BOOTSTRAP: ${DID_AI_INTEL_BOOTSTRAP:-1}
       # 留空 = 不鉴权;对外暴露时设置,请求需带 X-API-Key
       DID_AI_SERVICE_API_KEY: ${DID_AI_SERVICE_API_KEY:-}
       DID_AI_MAX_REQUEST_BYTES: ${DID_AI_MAX_REQUEST_BYTES:-65536}
@@ -42,7 +44,7 @@ services:
       interval: 30s
       timeout: 3s
       retries: 3
-      start_period: 10s
+      start_period: 90s
 
 volumes:
   did-ai-data:

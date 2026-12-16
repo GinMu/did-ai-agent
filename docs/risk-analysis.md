@@ -60,6 +60,9 @@ uv run python scripts/update_intel.py        # 首次全量,之后按 ETag 增�
 curl -s localhost:8099/risk/intel | jq       # 库状态与上次同步时间
 ```
 
+容器部署时 entrypoint 会检查情报库:空库或缺少地址/标签/域名任一类时,启动前自动跑一次
+`update_intel.py`;已有数据则只做快速检查。设置 `DID_AI_INTEL_BOOTSTRAP=0` 可以关闭这一步。
+
 | 来源 | 内容 | 说明 |
 | --- | --- | --- |
 | ScamSniffer `blacklist/address.json` | 2530 个钓鱼地址 | **该仓库地址库自 2024-02 停更**,只作历史黑名单;域名库(35 万+)不进交易分析 |

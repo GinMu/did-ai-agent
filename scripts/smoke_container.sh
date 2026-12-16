@@ -22,7 +22,7 @@ fail() {
     exit 1
 }
 
-docker run -d --name "$name" -p "${port}:8099" "$image" >/dev/null
+docker run -d --name "$name" -e DID_AI_INTEL_BOOTSTRAP=0 -p "${port}:8099" "$image" >/dev/null
 
 ready=0
 for _ in $(seq 1 30); do
